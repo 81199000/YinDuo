@@ -1509,9 +1509,48 @@ final class KugouMusicAPI {
 
     /// Like `songURLResult`, with KuGou's reason when it hands out no address.
     func playback(song: ProviderSong, quality: ProviderAudioQuality? = nil) async throws -> (result: SongURLResult?, refusal: Error?) {
-        var refusal: Error?
-        let result = try await resolvePlayback(song: song, quality: quality, refusal: &refusal)
-        return (result, result == nil ? refusal : nil)
+        // 同一首短时间内只问一次：选源比音质问过一遍、真正放时又问一遍，逐档试要 0.6～1.3 秒，白费一倍
+        let key = "\(song.kugouHash ?? "")|\(song.kugouAlbumAudioId ?? "")|\((quality ?? ProviderAudioQuality.current).rawValue)"
+        if let hit = Self.recent.get(key) { return (hit, nil) }
+        if let running = Self.recent.inflight(key) { return (try await running.value, nil) }
+        let task = Task { () throws -> SongURLResult? in
+            var refusal: Error?
+            let r = try await self.resolvePlayback(song: song, quality: quality, refusal: &refusal)
+            if r == nil, let refusal { throw refusal }
+            return r
+        }
+        Self.recent.start(key, task)
+        do {
+            let result = try await task.value
+            Self.recent.finish(key, result)
+            return (result, nil)
+        } catch is CancellationError {
+            Self.recent.finish(key, nil); throw CancellationError()
+        } catch {
+            Self.recent.finish(key, nil)
+            return (nil, error)
+        }
+    }
+
+    /// 最近取到的播放地址（酷狗地址有效期远长于 3 分钟）
+    private static let recent = RecentURLs()
+    private final class RecentURLs: @unchecked Sendable {
+        private let lock = NSLock()
+        private var done: [String: (at: Date, r: SongURLResult)] = [:]
+        private var running: [String: Task<SongURLResult?, Error>] = [:]
+        func get(_ k: String) -> SongURLResult? {
+            lock.lock(); defer { lock.unlock() }
+            guard let e = done[k], Date().timeIntervalSince(e.at) < 180 else { return nil }
+            return e.r
+        }
+        func inflight(_ k: String) -> Task<SongURLResult?, Error>? { lock.lock(); defer { lock.unlock() }; return running[k] }
+        func start(_ k: String, _ t: Task<SongURLResult?, Error>) { lock.lock(); running[k] = t; lock.unlock() }
+        func finish(_ k: String, _ r: SongURLResult?) {
+            lock.lock(); defer { lock.unlock() }
+            running[k] = nil
+            if let r { done[k] = (Date(), r) }
+            if done.count > 200 { done = done.filter { Date().timeIntervalSince($0.value.at) < 180 } }
+        }
     }
 
     private func resolvePlayback(song: ProviderSong, quality: ProviderAudioQuality?, refusal: inout Error?) async throws -> SongURLResult? {
@@ -1520,10 +1559,13 @@ final class KugouMusicAPI {
         var qualityHashes = song.kugouQualityHashes
         var albumAudioId = song.kugouAlbumAudioId
         var albumId = song.kugouAlbumId
+        let t0 = Date()
+        defer { YDTiming.mark(String(format: "  kugou resolvePlayback %.2fs", Date().timeIntervalSince(t0))) }
         if (Self.qualityHashCandidates(primary: primary, qualityHashes: qualityHashes, quality: requestedQuality).isEmpty ||
             (requestedQuality != .standard && (Self.hasAliasedQualityHashes(qualityHashes) ||
                 (qualityHashes?[requestedQuality.rawValue]?.isEmpty != false)))),
            let completed = try? await completePlaybackMetadata(for: song) {
+            YDTiming.mark(String(format: "  kugou 补元数据 %.2fs", Date().timeIntervalSince(t0)))
             primary = completed.kugouHash ?? primary
             qualityHashes = completed.kugouQualityHashes ?? qualityHashes
             albumAudioId = completed.kugouAlbumAudioId ?? albumAudioId
@@ -1553,8 +1595,22 @@ final class KugouMusicAPI {
         let candidates: [ProviderAudioQuality] = [.hires, .lossless, .exhigh, .standard].filter {
             (ranks.firstIndex(of: $0) ?? 0) <= requestedRank
         }
+        // Hi-Res 和无损同时问：没有 Hi-Res 的歌，Hi-Res 那一问要走完所有兜底（0.6～1.3 秒）才放弃；
+        // 无损先回来就再给 Hi-Res 0.3 秒，还没给就用无损
+        if candidates.first == .hires, candidates.count > 1 {
+            let h = hashes, aa = albumAudioId, al = albumId
+            let hiTask = Task { () -> SongURLResult? in var r: Error?; return try? await self.resolveSongURL(hashes: h, albumAudioId: aa, albumId: al, quality: .hires, refusal: &r) }
+            let lossTask = Task { () -> SongURLResult? in var r: Error?; return try? await self.resolveSongURL(hashes: h, albumAudioId: aa, albumId: al, quality: .lossless, refusal: &r) }
+            let tc = Date()
+            let first = await Self.race(hiTask, lossTask, grace: 0.3)
+            YDTiming.mark(String(format: "  kugou 并发试档 %@ %.2fs", first?.quality?.rawValue ?? "无", Date().timeIntervalSince(tc)))
+            if let first, let q = first.quality, q == .hires || q == .lossless { return first }
+            if let first { return first }
+        }
         var best: SongURLResult?
         for candidate in candidates {
+            let tc = Date()
+            defer { YDTiming.mark(String(format: "  kugou 试档 %@ %.2fs", candidate.rawValue, Date().timeIntervalSince(tc))) }
             guard let result = try await resolveSongURL(hashes: hashes, albumAudioId: albumAudioId, albumId: albumId, quality: candidate, refusal: &refusal) else { continue }
             let rank = result.quality.flatMap { ranks.firstIndex(of: $0) } ?? -1
             let previous = best?.quality.flatMap { ranks.firstIndex(of: $0) } ?? -1
@@ -1562,6 +1618,33 @@ final class KugouMusicAPI {
             if rank >= (ranks.firstIndex(of: candidate) ?? 0) { return best }
         }
         return best
+    }
+
+    /// Hi-Res 先到用 Hi-Res；无损先到再等 Hi-Res `grace` 秒
+    private static func race(_ hi: Task<SongURLResult?, Never>, _ loss: Task<SongURLResult?, Never>, grace: Double) async -> SongURLResult? {
+        final class Box: @unchecked Sendable {
+            let lock = NSLock(); var done = false; var hi: SongURLResult??; var loss: SongURLResult??
+            var c: CheckedContinuation<SongURLResult?, Never>?
+            func finish(_ r: SongURLResult?) { lock.lock(); guard !done else { lock.unlock(); return }; done = true; let k = c; lock.unlock(); k?.resume(returning: r) }
+        }
+        let box = Box()
+        return await withCheckedContinuation { c in
+            box.c = c
+            Task {
+                let r = await hi.value
+                box.lock.lock(); box.hi = .some(r); let l = box.loss; box.lock.unlock()
+                if r?.quality == .hires { box.finish(r) } else if let l { box.finish(l ?? r) }
+            }
+            Task {
+                let r = await loss.value
+                box.lock.lock(); box.loss = .some(r); let h = box.hi; box.lock.unlock()
+                if let h { box.finish(h?.quality == .hires ? h : (r ?? h)); return }
+                guard r != nil else { return }   // 无损也没有：等 Hi-Res 那边回来收尾
+                try? await Task.sleep(nanoseconds: UInt64(grace * 1e9))
+                box.lock.lock(); let h2 = box.hi; box.lock.unlock()
+                if let h2, h2?.quality == .hires { box.finish(h2) } else { box.finish(r ?? h2 ?? nil) }
+            }
+        }
     }
 
     private func resolveSongURL(hashes: [String], albumAudioId: String?, albumId: String?, quality: ProviderAudioQuality, refusal: inout Error?) async throws -> SongURLResult? {

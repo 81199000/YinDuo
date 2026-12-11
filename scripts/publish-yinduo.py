@@ -2,14 +2,12 @@
 """音多线上配置发布：软件源（版本更新 + 用户数统计）和通知，传到 Cloudflare R2（dl.oneduo.app/yinduo/）。
 
   python3 scripts/publish-yinduo.py source [--notes "· 改了什么\n· 又改了什么"]   # 按 project.yml 当前版本发软件源
-  python3 scripts/publish-yinduo.py notice add --title 标题 --body 正文 [--url 抖音链接] [--action 按钮字] [--silent] [--versions "<0.11.0"]
-  python3 scripts/publish-yinduo.py notice list
-  python3 scripts/publish-yinduo.py notice remove <id>
+  通知：改用统一发布 python3 ~/Projects/oneduo-release/notice.py（--apps yinduo 只发音多）
 
 App 端（App/Settings/YinDuoServices.swift）：
   · 启动 / 回前台超 30 分钟读 yinduo/yinduo.json（UA = YinDuo-iOS/<版本>）→ 比版本出「有新版」；
     后端 oneduo_usage.py 按这个路径 + UA 数每天独立设备 = 用户数。
-  · 读 yinduo/notice.json → 设置「通知」列表 + 红点；popup 不为 false 的新通知进 App 弹一次。
+  · 读 oneduo/notices.json（四个 App 共用）→ 设置「通知」列表 + 红点；popup 不为 false 的新通知进 App 弹一次。
 凭据（不入库）：ONEDUO_CF_TOKEN 或 ~/.config/oneduo/cf_token；账号 ONEDUO_CF_ACCOUNT 或 ~/.config/oneduo/cf_account。
 """
 import argparse
@@ -82,25 +80,43 @@ def cmd_source(a):
     ver, build = project_version()
     today = datetime.date.today().isoformat()
     obj = {
-        "name": "音多",
-        "identifier": "app.oneduo.yinduo",
+        # 字段按全能签 / 爱思签名软件源格式：顶层缺 sourceURL/sourceicon/message 会被当成无效源
+        "name": "音多官方源",
+        "identifier": "me.rrmm.yinduo.source",
+        "sourceURL": f"{PUBLIC}/{SOURCE_KEY}",
+        "sourceicon": f"{PUBLIC}/yinduo/app-icon.png",
+        "message": "音多官方软件源 · 音乐本无门户。安装包为未签名 IPA，需要自备证书签名。开源免费。",
+        "payURL": "",
+        "unlockURL": "",
         "website": "https://oneduo.app/yinduo",
         "apps": [{
             "name": "音多",
             "bundleIdentifier": "me.rrmm.yinduo",
             "developerName": "OneDuo",
             "version": ver,
-            "build": build,
+            "build": a.build or build,
             "versionDate": today,
             "versionDescription": a.notes or "",
-            "localizedDescription": "音多 — 音乐本无门户。",
-            "iconURL": "",
+            "subtitle": "音多 · 音乐本无门户",
+            "localizedDescription": "音多 — 音乐本无门户。多平台音乐聚合播放器，歌词落进鱼池，适配 iPhone Duo 折叠屏与普通 iPhone。安装包为未签名 IPA，需要自行签名安装。",
+            "lock": "0",
+            "isLanZouCloud": "0",
+            "iconURL": f"{PUBLIC}/yinduo/app-icon.png",
             "downloadURL": a.url or "",
+            "size": a.size or "",
+            "type": "1",
+            "tintColor": "E8553D",
             "pageURL": "https://oneduo.app/yinduo",
         }],
         "news": [],
     }
     put(SOURCE_KEY, obj)
+    # 总源 source.json + 抖多/果多旧源互相镜像：交给一键签仓库的 r2_sync.py（本机没有就跳过）
+    sync = pathlib.Path.home() / "Projects/guoduo-installer/py/packaging/r2_sync.py"
+    if sync.is_file():
+        import subprocess
+        ok = subprocess.run([sys.executable, str(sync)], capture_output=True).returncode == 0
+        print("✅ 总源与旧源镜像已更新" if ok else f"⚠️ 总源同步失败，手动跑 python3 {sync}")
 
 
 def load_notices():
@@ -108,33 +124,8 @@ def load_notices():
 
 
 def cmd_notice(a):
-    items = load_notices()
-    if a.op == "list":
-        for n in items:
-            print(f"{n['id']}  {n.get('date', '')}  {n['title']}  {'(不弹)' if n.get('popup') is False else ''}")
-        print(f"共 {len(items)} 条")
-        return
-    if a.op == "remove":
-        left = [n for n in items if n["id"] != a.id]
-        if len(left) == len(items):
-            sys.exit(f"没有这条：{a.id}")
-        items = left
-    elif a.op == "add":
-        if not a.title or not a.body:
-            sys.exit("add 要 --title 和 --body")
-        n = {"id": datetime.datetime.now().strftime("%Y%m%d%H%M") + "-" + secrets.token_hex(2),
-             "title": a.title, "body": a.body.replace("\\n", "\n"), "date": datetime.date.today().isoformat()}
-        if a.url:
-            n["url"] = a.url
-        if a.action:
-            n["action"] = a.action
-        if a.silent:
-            n["popup"] = False
-        if a.versions:
-            n["versions"] = a.versions
-        items = [n] + items
-        print("新增", n["id"])
-    put(NOTICE_KEY, {"notices": items[:50]})
+    # 通知已统一：抖多 / 果多 / 一键签 / 音多共用 oneduo/notices.json，用 oneduo-release/notice.py 发（--apps yinduo 只发音多）
+    sys.exit("通知已改为统一发布：python3 ~/Projects/oneduo-release/notice.py add --title … --body … --apps yinduo")
 
 
 def main():
@@ -143,6 +134,8 @@ def main():
     s = sub.add_parser("source")
     s.add_argument("--notes", default="")
     s.add_argument("--url", default="")
+    s.add_argument("--size", default="", help="IPA 字节数（一键签显示用）")
+    s.add_argument("--build", default="", help="真实 build 号（project.yml 里只是占位）")
     n = sub.add_parser("notice")
     n.add_argument("op", choices=["add", "list", "remove", "init"])
     n.add_argument("id", nargs="?")

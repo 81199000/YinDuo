@@ -88,10 +88,15 @@ public final class YDAggSource: ObservableObject {
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
             await withTaskGroup(of: YDSourceVersion.self) { group in
+                let t0 = Date()
                 for p in ps { group.addTask { await self.probeOne(song, on: p) } }
                 for await v in group {
+                    YDTiming.mark(String(format: "  探 %@ %.2fs %@ %@", v.platform, Date().timeIntervalSince(t0),
+                                         v.playable ? v.quality : "✗", v.reason ?? ""))
                     guard self.jobs[song.id]?.token == token else { continue }
                     self.table[song.id, default: [:]][v.platform] = v
+                    if v.playable { self.deadStreak[v.platform] = 0 }
+                    else if v.song != nil { self.deadStreak[v.platform, default: 0] += 1 }
                     self.probing[song.id]?.remove(v.platform)
                 }
             }
@@ -129,9 +134,38 @@ public final class YDAggSource: ObservableObject {
         // 本家灭了就没有「原平台兜底」：多等别家一会儿（找同一首要先搜），否则 2.5s 一到只剩空手 → 跳歌。
         let ownOff = YDAggOffline.shared.offReason(song) != nil
         let wait = timeout ?? (ownOff ? Self.offlineTimeout : Self.timeout)
-        _ = try? await UnblockResolver.withTimeout(wait) { await job.value }
-        return ranked(song.id)
+        // 不必等齐：排在最前的平台已经拿到最高档（Hi-Res / 该平台封顶档），后面的再好也排不过它 → 直接用
+        let start = Date()
+        while Date().timeIntervalSince(start) < wait {
+            if probing[song.id]?.isEmpty ?? true { break }
+            if decided(song) { break }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        // 本家已无损：放本家（排序里别家同档排前面也不换）
+        let vs = ranked(song.id)
+        if let own = vs.first(where: { $0.platform == song.provider }), own.playable, effectiveTier(own) >= 3,
+           let top = vs.first, effectiveTier(top) <= effectiveTier(own) {
+            return [own] + vs.filter { $0.platform != song.provider }
+        }
+        return vs
     }
+
+    /// 结果不会再变了：第一名可播，且还没回来的平台都不可能排到它前面
+    /// （封顶档低于它；或同档但平台顺序在后；或最近连着几首都放不了）
+    private func decided(_ song: YDSong) -> Bool {
+        let core = YDAggCore.shared
+        let vs = ranked(song.id)
+        guard let top = vs.first, top.playable else { return false }
+        // 歌自己的平台已经给到无损及以上：直接放本家，不为了「别家同档但排序靠前」再等别家搜歌比对（汽水要 2～4 秒）
+        if let own = vs.first(where: { $0.platform == song.provider }), own.playable, effectiveTier(own) >= 3 { return true }
+        let t = effectiveTier(top), r = core.rank(top.platform)
+        return (probing[song.id] ?? []).allSatisfy { p in
+            let cap = tierCap[p] ?? 4
+            return cap < t || (cap == t && core.rank(p) > r) || (deadStreak[p] ?? 0) >= 3
+        }
+    }
+    /// 平台连续几首探测都不可播（没登录 / 没会员 / 接口挂了）：选源时不再等它
+    private var deadStreak: [String: Int] = [:]
 
     // MARK: like：红心同步到所有已登录平台
 
@@ -152,6 +186,15 @@ public final class YDAggSource: ObservableObject {
             Task { await AggregateMode.shared.refresh(force: true) }
         }
         return out
+    }
+
+    // MARK: 评论：同一首在各平台的评论（评论面板顶上的平台 TAB）
+
+    /// 平台 p 上这一首的评论；该平台没有这首抛「该平台没有这首」。
+    public func comments(_ song: YDSong, on p: String, latest: Bool = false, offset: Int = 0, limit: Int = 20) async throws -> (items: [YDComment], total: Int, more: Bool) {
+        let target = try await match(song, on: p)
+        if p == "qishui" { return try await YDQishui.shared.comments(target, latest: latest, offset: offset, limit: limit) }
+        return try await YDPlatforms.shared.comments(target, on: p, latest: latest, offset: offset, limit: limit)
     }
 
     private enum LikeOne { case ok, missing, failed(String) }

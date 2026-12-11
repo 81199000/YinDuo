@@ -31,6 +31,8 @@ final class GlassTiltMotion {
     static let glassTiltSmoothTau: Double = 0.09
 
     private let glassTiltManager = CMMotionManager()
+    /// 耗电监控用：陀螺仪在不在跑
+    var glassTiltActive: Bool { glassTiltManager.isDeviceMotionActive }
     private weak var glassTiltController: PondController?
 
     // 外部条件（CoverSinkDriver 推进来）
@@ -87,7 +89,8 @@ final class GlassTiltMotion {
     private var glassTiltGlassOn: Bool { glassTiltCoverShown && glassTiltIsGlass }
 
     private var glassTiltWanted: Bool {
-        (glassTiltGlassOn || glassTiltFlowShown) && glassTiltFollow && glassTiltSceneActive
+        // 陀螺仪整体停用（耗电发热）：封面 / 专辑都不再跟手机晃
+        false && (glassTiltGlassOn || glassTiltFlowShown) && glassTiltFollow && glassTiltSceneActive
             && !UIAccessibility.isReduceMotionEnabled && !ProcessInfo.processInfo.isLowPowerModeEnabled
     }
 
@@ -107,7 +110,8 @@ final class GlassTiltMotion {
         glassTiltZero = nil
         glassTiltSmooth = .zero
         glassTiltLastStamp = 0
-        glassTiltManager.deviceMotionUpdateInterval = 1.0 / 30
+        // 15Hz：玻璃/专辑轻晃够顺（30Hz 每次都推整排专辑重算，主线程吃不消）
+        glassTiltManager.deviceMotionUpdateInterval = 1.0 / 15
         glassTiltManager.startDeviceMotionUpdates(to: .main) { [weak self] motion, _ in
             guard let motion else { return }
             MainActor.assumeIsolated { self?.glassTiltSample(motion) }

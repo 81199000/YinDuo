@@ -17,11 +17,13 @@ enum LyricMode: String, CaseIterable, Identifiable {
     case off
 
     var id: String { rawValue }
+    /// 设置里露出的三种；其余模式代码保留，老用户迁移到顶部歌词（YinDuoServices.migrate）。
+    static let simple: [LyricMode] = [.lid, .karaoke, .off]
     var name: String {
         switch self {
-        case .lid: "顶部歌词"
+        case .lid: "顶部"
         case .fall: "空中坠落"
-        case .karaoke: "卡拉OK逐字"
+        case .karaoke: "中间"
         case .scroll: "滚动歌词"
         case .float: "水面漂字"
         case .off: "不显示"
@@ -29,9 +31,9 @@ enum LyricMode: String, CaseIterable, Identifiable {
     }
     var detail: String {
         switch self {
-        case .lid: "顶部只显示歌词（无衬底），下拉展开，唱完的字掉进池子"
+        case .lid: "屏幕顶部逐字唱，唱完的字掉进池子"
         case .fall: "字从空中飞入、逐字点亮，唱完坠入池中被鱼吃掉"
-        case .karaoke: "单行居中，唱到哪染到哪，下方预告下一句"
+        case .karaoke: "鱼池中间逐字唱，唱完的字掉进池子"
         case .scroll: "多行滚动，当前句放大高亮，上下句渐隐"
         case .float: "开唱时字直接浮上水面，随波漂动被鱼吃掉"
         case .off: "只看鱼池"
@@ -110,6 +112,17 @@ private func singProgress(_ lines: [LyricLine], _ i: Int, _ t: Double) -> Double
     return min(max((t - l.start) / dur, 0), 1)
 }
 
+/// 鱼池中间歌词的几何：显示和落字共用（字从显示的位置原地掉下去）
+enum PondCenterLyric {
+    static func fontSize(_ text: String, font: String, band: CGRect) -> CGFloat {
+        LyricMetrics.fit(text, font: font, maxSize: 54 * LyricScale.k, width: band.width * 0.88)
+    }
+    /// 当前句中心：整块（当前句 + 下句预告）在 band 里居中，当前句在上半
+    static func center(band: CGRect, size: CGFloat) -> CGPoint {
+        CGPoint(x: band.midX, y: band.midY - (14 + size * 0.52 * 1.3) / 2)
+    }
+}
+
 struct LineLyrics: View {
     let mode: LyricMode
     @ObservedObject var player: SongPlayer
@@ -136,9 +149,10 @@ struct LineLyrics: View {
     @ViewBuilder
     private func karaoke(_ t: Double) -> some View {
         let lines = player.lines
-        if let i = currentIndex(lines, t) {
+        // 唱完（过了句尾）这句就交给落字层往水里掉，这里不再显示
+        if let i = lines.firstIndex(where: { t < $0.end }), lines[i].start - 0.25 <= t {
             let p = singProgress(lines, i, t)
-            let fs = min(54, band.width * 0.88 / CGFloat(max(lines[i].text.count, 1)) / 1.02)
+            let fs = PondCenterLyric.fontSize(lines[i].text, font: font, band: band)
             VStack(spacing: 14) {
                 VStack(spacing: 6) {
                     KaraokeText(text: lines[i].text, font: font, size: fs, progress: p)
@@ -170,7 +184,7 @@ struct LineLyrics: View {
         let i = currentIndex(lines, t) ?? -1
         let trans = showTrans && lines.contains { $0.translation != nil }
         let rowH = max(band.height / (trans ? 4 : 5), trans ? 56 : 40)
-        let fs = min(40, rowH * (trans ? 0.46 : 0.62))
+        let fs = min(40 * LyricScale.k, rowH * (trans ? 0.46 : 0.62))
         ZStack {
             // 没歌词时 lines 为空，0...-1 会崩：给空区间
             ForEach(lines.isEmpty ? [] : Array(max(0, i - 3)...min(lines.count - 1, max(i + 3, 0))), id: \.self) { k in
@@ -266,7 +280,7 @@ extension View {
 
 private struct LegibleHalo: ViewModifier {
     let size: CGFloat
-    @AppStorage("lyricHalo") private var on = true
+    @AppStorage("lyricHalo") private var on = false
     func body(content: Content) -> some View {
         content.background {
             if on {
@@ -381,7 +395,7 @@ final class FloatLyrics {
             placed.insert(l.id)
             let chars = Array(l.text).map(String.init)
             let p = stage.pond
-            let fs: CGFloat = min(46, p.width * 0.86 / CGFloat(max(chars.count, 1)))
+            let fs: CGFloat = min(46 * LyricScale.k, p.width * 0.86 / CGFloat(max(chars.count, 1)))
             let span = fs * CGFloat(chars.count)
             // 折叠：池子中上部；全屏：歌词带那一行
             let y = stage.fold ? p.height * 0.32 : p.height * 0.30

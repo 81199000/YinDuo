@@ -48,7 +48,28 @@ final class AggPlayback: ObservableObject {
         source.tierCap["qishui"] = Self.qishuiCap
         let offline = YDAggOffline.shared
         let off = offline.offReason(song)   // 本家已退出 / 关掉
+        // 抽到哪家放哪家：不再先跨平台比音质。本家放不了（退出 / 没权限 / 失败）才去别家找。
+        if manual[song.id] == nil, off == nil, YDAggCore.shared.platforms.contains(song.provider) {
+            let t0 = Date()
+            do {
+                let now = try await PlatformSources.load(song)
+                PlayLog.write(song, platform: song.provider, seconds: Date().timeIntervalSince(t0), result: "ok")
+                penalty[song.provider] = nil
+                using[song.id] = Using(platform: song.provider, tier: 0)
+                return now
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                penalty[song.provider] = Date()
+                ownFailure[song.id] = error.localizedDescription
+                PlayLog.write(song, platform: song.provider, seconds: Date().timeIntervalSince(t0),
+                              result: "失败 \(error.localizedDescription)，去别家找")
+            }
+        }
+        let tRank = Date()
         let ranked = await source.bestSource(song)
+        StreamingAudio.note(String(format: "%@ 选源比音质 %.2fs → %@", song.title, Date().timeIntervalSince(tRank),
+                                   ranked.map { "\($0.platform)\($0.playable ? "" : "✗")" }.joined(separator: ",")))
         // 只试亮着的平台：手动 > 音质最高（同档按平台顺序）> 本家（亮着才兜底）。退出的平台不再当音源。
         let lit = YDAggCore.shared.platforms
         let order = YDAggPlayability.tries(own: song.provider, lit: lit, aggregate: YDAggCore.allPlatforms,
@@ -79,8 +100,12 @@ final class AggPlayback: ObservableObject {
             do {
                 // 每家限时：地址拿到了但下不动（线路卡 / CDN 不回）的，到点换下一家；最后一家不限时
                 let last = k == tries.count - 1
-                let now = last ? try await PlatformSources.load(t.song)
-                               : try await Self.bounded(Self.tryTimeout) { try await PlatformSources.load(t.song) }
+                // 换到别家放：边下边播仍记在队列这首名下（否则预取清理当它不在窗口里，放着放着被停掉）
+                let owner = song.id
+                let now = last ? try await StreamingAudio.$owner.withValue(owner) { try await PlatformSources.load(t.song) }
+                               : try await Self.bounded(Self.tryTimeout) {
+                                   try await StreamingAudio.$owner.withValue(owner) { try await PlatformSources.load(t.song) }
+                               }
                 PlayLog.write(song, platform: t.platform, seconds: Date().timeIntervalSince(t0), result: "ok")
                 penalty[t.platform] = nil
                 using[song.id] = Using(platform: t.platform, tier: t.tier)
@@ -128,6 +153,8 @@ final class AggPlayback: ObservableObject {
     }
 
     func platform(of song: YDSong) -> String { using[song.id]?.platform ?? song.provider }
+    /// 本家放不了的原因（转去别家放时给用户看）
+    var ownFailure: [String: String] = [:]
 
     /// 平台退出 / 关掉：手动指定到它的作废（回自动选源）；「正在用它」的记录也清掉，换源面板不再显示它在用。
     func dropUnlit(_ lit: [String]) {
@@ -162,12 +189,28 @@ final class AggPlayback: ObservableObject {
         }
         let ps = YDAggCore.shared.platforms
         let result = await sync(song, liked: liked, on: ps)
+        SongMenuCenter.shared.say(Self.summary(result))
         if result.ok.isEmpty, let first = result.failed.first {
             throw YDPlatformError.unavailable("\(PlatformBrand.name(first.key))：\(first.value)")
         }
         if result.ok.isEmpty, result.failed.isEmpty, !result.missing.isEmpty {
             throw YDPlatformError.unavailable("已登录的平台都没有这首")
         }
+    }
+
+    /// 「已收藏：QQ、网易云 · 酷狗没有这首 · 波点失败：…」——每家结果都报出来，不再只看总的亮没亮。
+    static func summary(_ r: YDLikeSync) -> String {
+        func n(_ p: String) -> String { PlatformBrand.name(p).replacingOccurrences(of: "音乐", with: "") }
+        var parts: [String] = []
+        if !r.ok.isEmpty { parts.append((r.liked ? "已收藏：" : "已取消：") + r.ok.map(n).joined(separator: "、")) }
+        if !r.missing.isEmpty { parts.append(r.missing.map(n).joined(separator: "、") + "没有这首") }
+        for (p, why) in r.failed.sorted(by: { $0.key < $1.key }) { parts.append("\(n(p))失败：\(why)") }
+        return parts.isEmpty ? "没有已登录的平台" : parts.joined(separator: " · ")
+    }
+
+    /// 长按爱心选的「只在某家收藏」。
+    func like(_ song: YDSong, liked: Bool, only platform: String) async -> YDLikeSync {
+        await sync(song, liked: liked, on: [platform])
     }
 
     /// 只重试失败的那几家。

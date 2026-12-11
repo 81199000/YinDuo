@@ -12,18 +12,19 @@ struct AggMinePage: View {
     let played: () -> Void
     @ObservedObject private var core = YDAggCore.shared
     @ObservedObject private var mine = YDAggMine.shared
+    @ObservedObject private var dl = YDDownload.shared
     @State private var detail: YDAggMineList?
+    /// 四个方块点进去的页（我喜欢 / 最近 / 已下载 / 收藏）。
+    @State private var route: AggMineRoute?
     @State private var showOrder = AggDebug.screen == "order"
     /// YD_LOGIN=qishui|qq|… 调试时直接展开该平台的登录块（配 YD_AGG=accounts）。
     @State private var loginOpen: String? = ProcessInfo.processInfo.environment["YD_LOGIN"]
     @State private var collectionTab = 0
-    @State private var showAllCollections = false
     /// 账号行每次进「我的」都默认折叠成一行（不记忆上次展开）；一家都没登录时强制展开；YD_AGG=accounts 调试时展开。
     @State private var accountsOpen = AggDebug.screen == "accounts"
-    /// 折叠了的平台分区（逗号分隔），默认全展开。
-    @AppStorage("aggMineFolded") private var foldedRaw = ""
-    /// 「最近播放」一节是否展开：每次进「我的」都默认折叠，不记忆。
-    @State private var recentOpen = false
+    /// 歌单墙的平台筛选（nil = 全部）。
+    @State private var wallPlatform: String?
+    @State private var wallAll = false
     @Environment(\.panelColumns) private var columns
 
     var body: some View {
@@ -34,41 +35,46 @@ struct AggMinePage: View {
                     AggMineListDetail(player: player, list: detail, played: played)
                         .padding(.horizontal, 16).padding(.bottom, 12)
                 }
+            } else if let route {
+                AggBackBar(title: route.title) { self.route = nil }
+                ScrollView {
+                    routePage(route).padding(.horizontal, 16).padding(.bottom, 12)
+                }
             } else {
                 ScrollView {
-                    // 内屏竖屏两列：左 = 账号 / 最近播放 / 收藏，右 = 各家歌单分区；一列时照原顺序
+                    // 内屏竖屏两列：左 = 账号 + 四方块，右 = 歌单墙；一列时上下排
                     if columns >= 2 {
                         PanelColumns {
                             accounts
                             if core.platforms.isEmpty { AggLoginHint { withAnimation(.snappy) { accountsOpen = true } } }
-                            recentSection
-                            collectionsSection
+                            tiles
                         } right: {
-                            LazyVStack(alignment: .leading, spacing: 0) { ForEach(mine.sections) { platformSection($0) } }
+                            playlistWall
                         }
                         .padding(.horizontal, 16).padding(.bottom, 12)
                     } else {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        accounts
-                        if core.platforms.isEmpty {
-                            AggLoginHint { withAnimation(.snappy) { accountsOpen = true } }
-                        } else {
-                            ForEach(mine.sections) { platformSection($0) }
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            accounts
+                            if core.platforms.isEmpty {
+                                AggLoginHint { withAnimation(.snappy) { accountsOpen = true } }
+                            } else {
+                                tiles
+                                playlistWall
+                            }
                         }
-                        recentSection
-                        collectionsSection
-                    }
-                    .padding(.horizontal, 16).padding(.bottom, 12)
+                        .padding(.horizontal, 16).padding(.bottom, 12)
                     }
                 }
                 .refreshable { await mine.refresh(force: true) }
             }
         }
         .animation(.snappy, value: detail)
+        .animation(.snappy, value: route)
         .task(id: core.platforms) { await mine.refresh() }
         // 开着的歌单属于刚退出 / 关掉的平台：收起回列表（收藏专辑 / 歌手跨平台，不收）
         .onChange(of: core.platforms) { _, ps in
             if let d = detail, d.kind != .album, d.kind != .artist, !ps.contains(d.platform) { detail = nil }
+            if let w = wallPlatform, !ps.contains(w) { wallPlatform = nil }
         }
         .onChange(of: mine.sections) { _, v in
             // 调试直达：YD_AGG=download-select [YD_AGG_LIST_P=qq] → 打开该平台「我喜欢」并进入多选下载。
@@ -77,6 +83,123 @@ struct AggMinePage: View {
             if let l = v.first(where: { p == nil || $0.platform == p })?.liked { detail = l }
         }
         .sheet(isPresented: $showOrder) { AggPlatformOrder().presentationDetents([.medium, .large]) }
+    }
+
+    // MARK: 四个方块
+
+    private var likedTotal: Int { mine.sections.reduce(0) { $0 + ($1.liked == nil ? 0 : $1.likedCount) } }
+
+    private var tiles: some View {
+        LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+            tile(.liked, icon: "heart.fill", tint: .pink, value: likedTotal > 0 ? "\(likedTotal) 首" : "")
+            tile(.recent, icon: "clock.fill", tint: .orange, value: mine.recent.isEmpty ? "" : "\(mine.recent.count) 首")
+            tile(.downloads, icon: "arrow.down.circle.fill", tint: .cyan,
+                 value: !dl.tasks.isEmpty ? "下载中 \(dl.tasks.count)" : dl.downloadedCount > 0 ? "\(dl.downloadedCount) 首" : "")
+            tile(.collections, icon: "square.stack.fill", tint: .purple,
+                 value: mine.albums.count + mine.artists.count > 0 ? "\(mine.albums.count + mine.artists.count) 个" : "")
+        }
+        .padding(.top, 14)
+    }
+
+    private func tile(_ r: AggMineRoute, icon: String, tint: Color, value: String) -> some View {
+        Button { route = r } label: {
+            VStack(alignment: .leading, spacing: 10) {
+                Image(systemName: icon).font(.system(size: 20, weight: .semibold)).foregroundStyle(tint)
+                HStack(alignment: .firstTextBaseline) {
+                    Text(r.title).font(.system(size: 16, weight: .bold))
+                    Spacer(minLength: 4)
+                    Text(value).font(.system(size: 12)).foregroundStyle(.white.opacity(0.55)).lineLimit(1)
+                }
+            }
+            .padding(14).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            .liquidGlass(RoundedRectangle(cornerRadius: 20, style: .continuous), interactive: true)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("mineTile.\(r.rawValue)")
+    }
+
+    @ViewBuilder private func routePage(_ r: AggMineRoute) -> some View {
+        switch r {
+        case .liked: AggMergedLiked(player: player, lists: mine.sections.compactMap(\.liked), played: played)
+        case .recent: recentPage
+        case .downloads: AggDownloadsPage(player: player, played: played)
+        case .collections: collectionsPage
+        }
+    }
+
+    // MARK: 歌单墙（各家创建 + 收藏的歌单，封面三列）
+
+    private var wallLists: [YDAggMineList] {
+        mine.sections.filter { wallPlatform == nil || $0.platform == wallPlatform }.flatMap { $0.created + $0.collected }
+    }
+
+    @ViewBuilder private var playlistWall: some View {
+        let lists = wallLists
+        let loading = mine.sections.contains { $0.loading }
+        HStack(spacing: 8) {
+            Text("歌单").font(.system(size: 17, weight: .bold))
+            if loading { ProgressView().controlSize(.small).tint(.white) }
+            Spacer()
+        }
+        .padding(.top, 18).padding(.bottom, 8)
+        if mine.sections.count > 1 {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    chip(nil, "全部")
+                    ForEach(mine.sections) { chip($0.platform, PlatformBrand.name($0.platform)) }
+                }
+            }
+            .padding(.bottom, 10)
+        }
+        let limit = wallAll ? lists.count : 8
+        let cols = Array(repeating: GridItem(.flexible(), spacing: 10), count: 3)
+        LazyVGrid(columns: cols, alignment: .leading, spacing: 14) {
+            ForEach(lists.prefix(limit)) { wallCell($0) }
+            if lists.count > 8 {
+                Button { withAnimation(.snappy) { wallAll.toggle() } } label: {
+                    VStack(spacing: 6) {
+                        Color.clear.aspectRatio(1, contentMode: .fit)
+                            .liquidGlass(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .overlay(Image(systemName: wallAll ? "chevron.up" : "square.grid.3x3.fill").font(.title2).foregroundStyle(.cyan))
+                        Text(wallAll ? "收起" : "全部 \(lists.count) 个").font(.system(size: 12, weight: .semibold)).foregroundStyle(.cyan)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("mineWallAll")
+            }
+        }
+        if lists.isEmpty && !loading {
+            Text(mine.sections.compactMap(\.error).first.map { "加载失败：\($0)，下拉重试" } ?? "还没有歌单")
+                .font(.footnote).foregroundStyle(.white.opacity(0.55)).padding(.vertical, 10)
+        }
+    }
+
+    private func chip(_ p: String?, _ name: String) -> some View {
+        let on = wallPlatform == p
+        return Button { withAnimation(.snappy) { wallPlatform = p; wallAll = false } } label: {
+            HStack(spacing: 5) {
+                if let p { Circle().fill(PlatformBrand.color(p)).frame(width: 7, height: 7) }
+                Text(name).font(.system(size: 13, weight: .semibold))
+            }
+            .padding(.horizontal, 12).frame(height: 30)
+            .liquidGlass(Capsule(), interactive: true, tint: on ? .cyan.opacity(0.4) : nil)
+            .foregroundStyle(on ? .white : .white.opacity(0.7))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func wallCell(_ l: YDAggMineList) -> some View {
+        Button { detail = l } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                Color.clear.aspectRatio(1, contentMode: .fit)
+                    .overlay(GeometryReader { g in CoverThumb(url: l.coverURL, size: g.size.width, cornerRadius: 14) })
+                Text(l.name).font(.system(size: 12, weight: .semibold)).lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: 平台账号（折叠一行 / 展开：登录、开关、拖动排序）
@@ -106,9 +229,6 @@ struct AggMinePage: View {
                         }
                         if p != core.order.last { Divider().overlay(.white.opacity(0.1)).padding(.leading, 38) }
                     }
-                    Text("按住右侧 ≡ 拖到别的平台上调整先后：同音质先用排前面的平台放，下面的分区也按这个顺序。")
-                        .font(.system(size: 11)).foregroundStyle(.white.opacity(0.45))
-                        .padding(.horizontal, 16).padding(.vertical, 10)
                 }
             }
             .liquidGlass(RoundedRectangle(cornerRadius: 22, style: .continuous))
@@ -183,120 +303,22 @@ struct AggMinePage: View {
         }
     }
 
-    // MARK: 平台分区
-
-    private var folded: Set<String> { Set(foldedRaw.split(separator: ",").map(String.init)) }
-
-    private func toggleFold(_ p: String) {
-        var next = folded
-        if !next.insert(p).inserted { next.remove(p) }
-        foldedRaw = next.sorted().joined(separator: ",")
-    }
-
-    private func platformSection(_ s: YDAggMineSection) -> some View {
-        let open = !folded.contains(s.platform)
-        return VStack(alignment: .leading, spacing: 0) {
-            Button { withAnimation(.snappy) { toggleFold(s.platform) } } label: {
-                HStack(spacing: 8) {
-                    Circle().fill(PlatformBrand.color(s.platform)).frame(width: 10, height: 10)
-                    Text(s.nickname).font(.system(size: 17, weight: .bold)).lineLimit(1)
-                    Text(PlatformBrand.name(s.platform)).font(.system(size: 12)).foregroundStyle(.white.opacity(0.5))
-                    Spacer()
-                    if s.loading { ProgressView().controlSize(.small).tint(.white) }
-                    Text("\(s.created.count + s.collected.count + (s.liked == nil ? 0 : 1)) 个歌单")
-                        .font(.system(size: 12)).foregroundStyle(.white.opacity(0.5))
-                    Image(systemName: "chevron.down").font(.caption.weight(.semibold)).foregroundStyle(.white.opacity(0.5))
-                        .rotationEffect(.degrees(open ? 0 : -90))
-                }
-                .padding(.top, 18).padding(.bottom, 8).contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            if open {
-                VStack(spacing: 0) {
-                    if let liked = s.liked {
-                        listRow(liked, count: s.likedCount, icon: "heart.fill")
-                    }
-                    if !s.created.isEmpty {
-                        groupLabel("创建的歌单 · \(s.created.count)")
-                        ForEach(s.created) { listRow($0) }
-                    }
-                    if !s.collected.isEmpty {
-                        groupLabel("收藏的歌单 · \(s.collected.count)")
-                        ForEach(s.collected) { listRow($0) }
-                    }
-                    if s.liked == nil && s.created.isEmpty && s.collected.isEmpty {
-                        HStack {
-                            Text(s.error.map { "加载失败：\($0)" } ?? (s.loading ? "加载中…" : "这家还没有歌单"))
-                                .font(.footnote).foregroundStyle(.white.opacity(0.55)).lineLimit(2)
-                            Spacer()
-                            if s.error != nil { Button("重试") { Task { await mine.refresh(force: true) } }.font(.footnote.weight(.semibold)) }
-                        }
-                        .padding(.horizontal, 14).padding(.vertical, 14)
-                    }
-                }
-                .padding(.vertical, 4)
-                .liquidGlass(RoundedRectangle(cornerRadius: 20, style: .continuous))
-                .transition(.opacity)
-            }
-        }
-    }
-
-    private func groupLabel(_ text: String) -> some View {
-        Text(text).font(.system(size: 12, weight: .semibold)).foregroundStyle(.white.opacity(0.45))
-            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 2)
-    }
-
-    private func listRow(_ l: YDAggMineList, count: Int? = nil, icon: String? = nil) -> some View {
-        Button { detail = l } label: {
-            HStack(spacing: 12) {
-                CoverThumb(url: l.coverURL, size: 44)
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 5) {
-                        if let icon { Image(systemName: icon).font(.system(size: 11)).foregroundStyle(.pink) }
-                        Text(l.name).font(.system(size: 15, weight: .semibold)).lineLimit(1)
-                    }
-                    let n = count ?? l.trackCount
-                    Text([n > 0 ? "\(n) 首" : "", l.subtitle].filter { !$0.isEmpty }.joined(separator: " · "))
-                        .font(.system(size: 12)).foregroundStyle(.white.opacity(0.55)).lineLimit(1)
-                }
-                Spacer()
-                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.white.opacity(0.35))
-            }
-            .padding(.horizontal, 12).padding(.vertical, 5).contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-
     // MARK: 最近播放（不分平台）
 
-    /// 每次打开「我的」页都从折叠开始（@State，不记忆）。
-    @ViewBuilder private var recentSection: some View {
-        if !mine.recent.isEmpty {
-            HStack(spacing: 8) {
-                Button { withAnimation(.snappy) { recentOpen.toggle() } } label: {
-                    HStack(spacing: 8) {
-                        Text("最近播放 · \(mine.recent.count) 首").font(.system(size: 17, weight: .bold)).lineLimit(1)
-                        if !mine.recentIsLocal {
-                            Text("各平台记录").font(.system(size: 12)).foregroundStyle(.white.opacity(0.5))
-                        }
-                        Spacer(minLength: 8)
-                        Image(systemName: "chevron.down").font(.caption.weight(.semibold)).foregroundStyle(.white.opacity(0.5))
-                            .rotationEffect(.degrees(recentOpen ? 0 : -90))
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("最近播放 \(mine.recent.count) 首，\(recentOpen ? "已展开" : "已收起")")
-                if recentOpen {
-                    Button("全部播放") { play(mine.recent, 0) }
-                        .font(.system(size: 13, weight: .semibold)).foregroundStyle(.cyan)
-                        .buttonStyle(.plain)
-                        .transition(.opacity)
-                }
+    @ViewBuilder private var recentPage: some View {
+        if mine.recent.isEmpty {
+            Text("还没有播放记录").font(.footnote).foregroundStyle(.white.opacity(0.55)).padding(.vertical, 14)
+        } else {
+            HStack {
+                Text(mine.recentIsLocal ? "\(mine.recent.count) 首" : "\(mine.recent.count) 首 · 各平台记录")
+                    .font(.system(size: 13)).foregroundStyle(.white.opacity(0.6))
+                Spacer()
+                Button("全部播放") { play(mine.recent, 0) }
+                    .font(.system(size: 13, weight: .semibold)).foregroundStyle(.cyan).buttonStyle(.plain)
             }
-            .padding(.top, 18).padding(.bottom, 8)
-            if recentOpen {
-                ForEach(Array(mine.recent.prefix(20).enumerated()), id: \.element.id) { i, s in
+            .padding(.vertical, 8)
+            LazyVStack(spacing: 0) {
+                ForEach(Array(mine.recent.enumerated()), id: \.element.id) { i, s in
                     Button { play(mine.recent, i) } label: { SongRow(song: s, playing: player.current?.id == s.id) }
                         .buttonStyle(.plain)
                         .songRowMenu(s, player: player)
@@ -314,33 +336,24 @@ struct AggMinePage: View {
 
     // MARK: 收藏的专辑 / 关注的歌手（多家合并）
 
-    @ViewBuilder private var collectionsSection: some View {
-        if !mine.albums.isEmpty || !mine.artists.isEmpty || mine.collectionsLoading {
-            let items = collectionTab == 0 ? mine.albums : mine.artists
-            HStack {
-                Text("收藏").font(.system(size: 17, weight: .bold))
-                Picker("", selection: $collectionTab) {
-                    Text("专辑 \(mine.albums.count)").tag(0)
-                    Text("歌手 \(mine.artists.count)").tag(1)
-                }
-                .pickerStyle(.segmented).frame(width: 170)
-                Spacer()
-                if mine.collectionsLoading { ProgressView().controlSize(.small).tint(.white) }
+    @ViewBuilder private var collectionsPage: some View {
+        let items = collectionTab == 0 ? mine.albums : mine.artists
+        HStack {
+            Picker("", selection: $collectionTab) {
+                Text("专辑 \(mine.albums.count)").tag(0)
+                Text("歌手 \(mine.artists.count)").tag(1)
             }
-            .padding(.top, 16).padding(.bottom, 8)
-            VStack(spacing: 0) {
-                ForEach(items.prefix(showAllCollections ? items.count : 8)) { collectionRow($0) }
-                if items.count > 8 {
-                    Button(showAllCollections ? "收起" : "展开全部 \(items.count) 个") { withAnimation(.snappy) { showAllCollections.toggle() } }
-                        .font(.system(size: 13, weight: .semibold)).foregroundStyle(.cyan).padding(.vertical, 10)
-                }
-                if items.isEmpty && !mine.collectionsLoading {
-                    Text(collectionTab == 0 ? "还没收藏专辑" : "还没关注歌手").font(.footnote)
-                        .foregroundStyle(.white.opacity(0.55)).padding(.vertical, 14)
-                }
+            .pickerStyle(.segmented).frame(width: 200)
+            Spacer()
+            if mine.collectionsLoading { ProgressView().controlSize(.small).tint(.white) }
+        }
+        .padding(.vertical, 8)
+        LazyVStack(spacing: 0) {
+            ForEach(items) { collectionRow($0) }
+            if items.isEmpty && !mine.collectionsLoading {
+                Text(collectionTab == 0 ? "还没收藏专辑" : "还没关注歌手").font(.footnote)
+                    .foregroundStyle(.white.opacity(0.55)).padding(.vertical, 14)
             }
-            .padding(.vertical, 4)
-            .liquidGlass(RoundedRectangle(cornerRadius: 20, style: .continuous))
         }
     }
 
@@ -406,7 +419,7 @@ struct AggMineListDetail: View {
             }
             .padding(.vertical, 8)
             if let queued {
-                Text(queued > 0 ? "已加入下载 \(queued) 首，到「我的 › 下载管理」看进度" : "没有能下载的歌")
+                Text(queued > 0 ? "已加入下载 \(queued) 首，到「我的 › 已下载」看进度" : "没有能下载的歌")
                     .font(.system(size: 12)).foregroundStyle(.cyan).padding(.bottom, 6)
             }
             if songs.isEmpty { Text(status).font(.footnote).foregroundStyle(.white.opacity(0.6)).padding(.top, 12) }
@@ -435,6 +448,87 @@ struct AggMineListDetail: View {
         player.playList(songs, start: i, name: list.name)
         YDAggMine.shared.recordPlay(songs[i])
         played()
+    }
+}
+
+/// 「我的」四个方块。
+enum AggMineRoute: String, Hashable {
+    case liked, recent, downloads, collections
+    var title: String {
+        switch self {
+        case .liked: "我喜欢"
+        case .recent: "最近播放"
+        case .downloads: "已下载"
+        case .collections: "收藏"
+        }
+    }
+}
+
+/// 各家「我喜欢」合成一张：按平台顺序拼起来，同名同歌手只留排前面那家。
+struct AggMergedLiked: View {
+    @ObservedObject var player: SongPlayer
+    let lists: [YDAggMineList]
+    let played: () -> Void
+    @State private var songs: [YDSong] = []
+    @State private var status = "加载中…"
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                PlatformDots(lit: lists.compactMap { Platform(rawValue: $0.platform) })
+                Text(songs.isEmpty ? status : "\(songs.count) 首").font(.system(size: 13)).foregroundStyle(.white.opacity(0.6))
+                Spacer()
+                Button { play(0) } label: {
+                    Label("全部播放", systemImage: "play.fill").font(.system(size: 14, weight: .bold))
+                        .padding(.horizontal, 16).frame(height: 36)
+                        .liquidGlass(Capsule(), interactive: true, tint: .cyan.opacity(0.4))
+                }
+                .buttonStyle(.plain).disabled(songs.isEmpty)
+                .accessibilityIdentifier("likedPlayAll")
+            }
+            .padding(.vertical, 8)
+            LazyVStack(spacing: 0) {
+                ForEach(Array(songs.enumerated()), id: \.element.id) { i, s in
+                    Button { play(i) } label: { SongRow(song: s, index: i, playing: player.current?.id == s.id) }
+                        .buttonStyle(.plain)
+                        .songRowMenu(s, player: player)
+                }
+            }
+        }
+        .task(id: lists.map(\.id)) { await load() }
+    }
+
+    private func load() async {
+        guard !lists.isEmpty else { status = "还没登录平台"; return }
+        var parts = [[YDSong]](repeating: [], count: lists.count)
+        var failed = 0
+        await withTaskGroup(of: (Int, [YDSong]?).self) { g in
+            for (i, l) in lists.enumerated() { g.addTask { (i, try? await YDAggMine.shared.songs(l)) } }
+            for await (i, r) in g { if let r { parts[i] = r } else { failed += 1 } }
+        }
+        songs = AggLikedMerge.merge(parts)
+        status = songs.isEmpty ? (failed > 0 ? "加载失败，返回再进重试" : "这里是空的") : ""
+    }
+
+    private func play(_ i: Int) {
+        guard songs.indices.contains(i) else { return }
+        player.playList(songs, start: i, name: "我喜欢")
+        YDAggMine.shared.recordPlay(songs[i])
+        played()
+    }
+}
+
+enum AggLikedMerge {
+    /// 按传入顺序拼接，歌名 + 歌手（忽略大小写和空白）重复的只留第一次出现的。
+    static func merge(_ parts: [[YDSong]]) -> [YDSong] {
+        var seen = Set<String>(), out: [YDSong] = []
+        for part in parts {
+            for s in part {
+                let k = (s.title + "|" + s.artist).lowercased().filter { !$0.isWhitespace }
+                if seen.insert(k).inserted { out.append(s) }
+            }
+        }
+        return out
     }
 }
 

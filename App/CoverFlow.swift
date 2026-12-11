@@ -87,17 +87,6 @@ enum CoverFlowRules {
         let w = upper.width, h = upper.height
         guard w > 0, h > 0 else { return nil }
         switch style {
-        case .blur:
-            return nil
-        case .whole:
-            // 完整封面不裁剪、居中，四边羽化掉 18pt
-            let side = max(0, min(w, h) - 36)
-            return CGRect(x: (w - side) / 2, y: (h - side) / 2, width: side, height: side)
-        case .fill:
-            // 裁剪铺满：正方形边长 = 长边、居中；下面被折痕裁掉的那截不在屏上，
-            // 着色器按「封面底边在折痕下面」处理，倒出来的正好是贴着折痕那一行往上
-            let side = max(w, h)
-            return CGRect(x: (w - side) / 2, y: (h - side) / 2, width: side, height: side)
         case .flow:
             guard let f = flow, f.side > 0 else { return nil }
             return CGRect(x: f.center.x - f.side / 2, y: f.center.y - f.side / 2, width: f.side, height: f.side)
@@ -290,9 +279,33 @@ final class FoldFlowMode: ObservableObject {
     static let spring = Animation.spring(response: 0.55, dampingFraction: 0.86)
 
     var browsing: Bool { phase == .browsing }
+    /// 停手不自动弹回正在放的那首（半折叠 / 听歌模式：滑到哪停哪）；只有鱼池弹出的专辑架停手会沉回去
+    var keepBrowse = false
 
-    func setStage(_ on: Bool) {
-        if !on { exitBrowse(animated: false); hush = LidDropHush() }
+    private var stageOff: Task<Void, Never>?
+
+    /// 同时可能有好几块 LyricLid（换布局时新的先出现、旧的后消失）：谁都没在折叠展示才算真关
+    private var holders: Set<UUID> = []
+
+    func setStage(_ on: Bool, id: UUID) {
+        if on { holders.insert(id) } else { holders.remove(id) }
+        applyStage(!holders.isEmpty)
+    }
+
+    private func applyStage(_ on: Bool) {
+        stageOff?.cancel(); stageOff = nil
+        if !on {
+            if keepBrowse && browsing {
+                // 半折叠拿在手里铰链角度会抖，折叠布局可能闪断一下又回来：浏览位置先留着，真离开 1 秒再收
+                stageOff = Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .seconds(1))
+                    guard let self, !Task.isCancelled, !self.stage else { return }
+                    self.exitBrowse(animated: false); self.hush = LidDropHush()
+                }
+            } else {
+                exitBrowse(animated: false); hush = LidDropHush()
+            }
+        }
         if stage != on { stage = on }
         GlassTiltMotion.shared.glassTiltSet(flowShown: on)
     }
@@ -310,7 +323,8 @@ final class FoldFlowMode: ObservableObject {
             h.forcedAt = t
         }
         h.from = t
-        hush = h
+        // 直板机：歌词在上、专辑在下，选专辑时歌词照常走，不落水不静音
+        hush = FoldFlowLayout.mirror && FoldFlowLayout.stage ? LidDropHush() : h
         cursor = player.queue.isEmpty ? 0 : player.index
         withAnimation(Self.spring) { phase = .browsing }
         touch()
@@ -324,10 +338,10 @@ final class FoldFlowMode: ObservableObject {
     /// 有操作：重新计时 6 秒
     func touch() {
         lastTouch = CACurrentMediaTime()
-        guard idle == nil, phase == .browsing else { return }
+        guard idle == nil, phase == .browsing, !keepBrowse else { return }
         idle = Task { @MainActor [weak self] in
             while true {
-                guard let self, self.phase == .browsing, !Task.isCancelled else { return }
+                guard let self, self.phase == .browsing, !self.keepBrowse, !Task.isCancelled else { self?.idle = nil; return }
                 let now = CACurrentMediaTime()
                 if FoldFlowModeRules.timedOut(lastTouch: self.lastTouch, now: now) {
                     self.idle = nil
@@ -356,7 +370,7 @@ final class FoldFlowMode: ObservableObject {
     /// 换歌了：上一首的静音区和提前落水的那句都作废（新歌时间从 0 起，不能被旧区间误伤）；
     /// 还在浏览就从新歌开头起静音
     func songChanged() {
-        hush = browsing ? LidDropHush(from: 0) : LidDropHush()
+        hush = browsing && !(FoldFlowLayout.mirror && FoldFlowLayout.stage) ? LidDropHush(from: 0) : LidDropHush()
     }
 }
 
@@ -370,7 +384,8 @@ final class FoldFlowTilt: ObservableObject {
     /// rad = GlassTiltMotion 算好的角度（弧度，已软限位 ±12°）
     func set(_ rad: SIMD2<Float>) {
         let d = SIMD2(FoldFlowModeRules.tiltDegrees(Double(rad.x)), FoldFlowModeRules.tiltDegrees(Double(rad.y)))
-        let moved = abs(d.x - deg.x) > 0.05 || abs(d.y - deg.y) > 0.05
+        // 小于半度不推：每推一次整排专辑都要重算
+        let moved = abs(d.x - deg.x) > 0.5 || abs(d.y - deg.y) > 0.5
         if moved || (d == .zero && deg != .zero) { deg = d }
     }
 }
@@ -415,8 +430,22 @@ struct CDShelfGeometry: Equatable {
     init(size: CGSize, stage: Bool = false) {
         if stage {
             // 听歌模式整屏：专辑放大、往上提，下面留给歌名歌手 + 歌词
-            side = max(60, min(size.width * 0.46, size.height * 0.40))
-            center = CGPoint(x: size.width / 2, y: FoldFlowLayout.stageTop + side / 2)
+            side = max(60, min(size.width * 0.46, size.height * 0.40)) * (FoldFlowLayout.mirror ? 1.2 : 1)
+            if FoldFlowLayout.mirror {
+                // 镜像：专辑贴下面靠近底栏，歌名歌手挂在专辑下面
+                center = CGPoint(x: size.width / 2, y: size.height + 10 - FoldFlowLayout.stageCaptionH - side * 0.75)
+            } else {
+                center = CGPoint(x: size.width / 2, y: FoldFlowLayout.stageTop + max(0, side * 0.33 - FoldFlowLayout.stageTop + 12) + side / 2)   // 只下移到黑胶伸出 1/3 时顶上不出屏
+            }
+        } else if FoldFlowLayout.land {
+            // 横屏高度矮：专辑占满可用高度（不缩小）
+            // size.height 比胶囊上沿低一截：留 32pt，专辑 + 顶上伸出 1/3 的黑胶整个放得下，下沿贴着胶囊
+            // 横屏高度紧：黑胶只伸出 1/6，专辑尽量大——黑胶顶贴屏幕上沿、专辑下沿压在胶囊上方 12pt
+            // 实测 size.height 下沿 ≈ 胶囊上沿
+            let dockTop = size.height
+            let peek = 0.92 * FoldFlowLayout.landVinylPeek
+            side = max(60, min((dockTop - 12 - 4) / (1 + peek), size.width * 0.34))
+            center = CGPoint(x: size.width / 2, y: 4 + side * peek + side / 2)
         } else {
             side = max(60, min(size.height * 0.56, size.width * 0.33))
             center = CGPoint(x: size.width / 2, y: max(side / 2 + 8, size.height * 0.46))
@@ -429,9 +458,12 @@ struct CDShelfGeometry: Equatable {
 
     func x(_ distance: CGFloat) -> CGFloat {
         let near = min(1, max(-1, distance))
-        let open = (near * Self.firstGap + (distance - near) * Self.step) * side
+        // 直板机听歌模式：两侧专辑往中间靠
+        let gap = FoldFlowLayout.mirror && FoldFlowLayout.stage ? Self.firstGap * 0.82 : Self.firstGap
+        let open = (near * gap + (distance - near) * Self.step) * side
         // 收拢时中间留一道缝，书脊在缝里换边
-        let packed = (distance * Self.stackStep + near * 0.16) * side
+        // 中缝 0.24：过中线那两张（各离中线半格）盒子带厚度刚好不重叠；0.16 时会插进对方 6% 边长，层级一换就像穿模闪一下
+        let packed = (distance * Self.stackStep + near * 0.24) * side
         return open + (packed - open) * stack
     }
 
@@ -470,7 +502,7 @@ struct CDShelfGeometry: Equatable {
         let k = min(1, abs(distance) / 0.5)
         let packed = -(distance < 0 ? -1 : 1) * (90 - (90 - Self.stackAngle) * Double(k))
         // 避开正好 ±90°：那时投影矩阵退化（不可逆），SwiftUI 会扔掉变换、按原样画一帧整张平面封面——就是松手那一下"闪出一整张"
-        return Self.avoidEdgeOn(open + (packed - open) * Double(stack))
+        return open + (packed - open) * Double(stack)
     }
 
     static func avoidEdgeOn(_ a: Double) -> Double {
@@ -481,16 +513,39 @@ struct CDShelfGeometry: Equatable {
         return a + (off >= 0 ? 2 - off : -2 - off) * (r < 0 ? -1 : 1)
     }
 
-    func pose(_ distance: CGFloat, flip: CGFloat = 0) -> CATransform3D {
+    func pose(_ distance: CGFloat, flip: CGFloat = 0, edgeSafe: Bool = true) -> CATransform3D {
         let near = min(1, max(-1, distance))
         let centered = 1 - abs(near)
         let lift = 1 + 0.1 * abs(sin(flip * .pi / 2)) * centered
         // 收拢时整排一样高（略缩一点，挤在一起不顶天）
         let scale = (1 - abs(near) * (1 - Self.sideScale)) * lift * (1 - 0.06 * stack)
-        var turn = CATransform3DIdentity
-        turn.m34 = -Self.perspective / side
-        turn = CATransform3DRotate(turn, angle(distance, flip: flip) * .pi / 180, 0, 1, 0)
-        return CATransform3DScale(turn, scale, scale, 1)
+        var persp = CATransform3DIdentity
+        persp.m34 = -Self.perspective / side
+        // 收拢成书脊时绕盒子厚度的中线转（过中线 +90° ↔ -90° 盒子原地镜像，位置不错开）
+        let pivot = thickness / 2 * stack
+        var m = CATransform3DMakeTranslation(0, 0, pivot)
+        let a = angle(distance, flip: flip)
+        // 收拢态封面那面正好侧对时由 coverOpacity 藏掉，不用再推开角度（推开会让书脊和封面错位闪一下）
+        let safe = edgeSafe && stack < 0.5
+        m = CATransform3DConcat(m, CATransform3DMakeRotation((safe ? Self.avoidEdgeOn(a) : a) * .pi / 180, 0, 1, 0))
+        m = CATransform3DConcat(m, CATransform3DMakeTranslation(0, 0, -pivot))
+        // 共用一个镜头：收拢时盒子先摆到书架上的位置，再统一按屏幕中线做透视（QQ 音乐那样）——
+        // 露哪一面、露多少全由同一个透视算出来，过中线连续，相邻盒子不会各算各的透视互相插进去。
+        // 展开态仍按各自中心透视（大小、样子保持原样），收拢程度在两者之间平滑过渡
+        m = CATransform3DConcat(m, CATransform3DMakeTranslation(cameraX(distance), 0, 0))
+        m = CATransform3DConcat(m, persp)
+        return CATransform3DConcat(CATransform3DMakeScale(scale, scale, 1), m)
+    }
+
+    /// 放进透视里的那段横向位置（剩下的由视图 offset 负责）
+    func cameraX(_ distance: CGFloat) -> CGFloat { x(distance) * stack }
+    func offsetX(_ distance: CGFloat) -> CGFloat { x(distance) * (1 - stack) }
+
+    /// 收拢态封面那面正对中线时：只剩一条看不见的线，且投影退化，直接不画
+    func coverOpacity(_ distance: CGFloat, flip: CGFloat = 0) -> Double {
+        guard stack > 0.5 else { return 1 }
+        let a = abs(angle(distance, flip: flip).truncatingRemainder(dividingBy: 180))
+        return abs(a - 90) < 1 && abs(cameraX(distance)) < thickness ? 0 : 1
     }
 
     /// 封面那一面（视图 = side × side，左上角起）
@@ -507,7 +562,8 @@ struct CDShelfGeometry: Equatable {
         var m = CATransform3DMakeTranslation(-t / 2, -side / 2, 0)
         m = CATransform3DConcat(m, CATransform3DMakeRotation(outer * .pi / 2, 0, 1, 0))
         m = CATransform3DConcat(m, CATransform3DMakeTranslation(outer * side / 2, 0, -t / 2))
-        m = CATransform3DConcat(m, pose(distance, flip: flip))
+        // 书脊按原始角转：过中线时 +90°（左沿书脊）和 -90°（右沿书脊）画出来是同一个正对的书脊，接得上
+        m = CATransform3DConcat(m, pose(distance, flip: flip, edgeSafe: false))
         return CATransform3DConcat(m, CATransform3DMakeTranslation(side / 2, side / 2, 0))
     }
 
@@ -528,6 +584,20 @@ enum FoldFlowLayout {
     /// 专辑下面一直挂歌名歌手，歌词在歌名歌手下面（不再夹在两张专辑中间）。
     /// 听歌模式只在展开时有，半折叠不会同时出现，所以用一个全局开关，YinDuoApp 每帧写。
     nonisolated(unsafe) static var stage = false
+    /// 上下半折叠上半屏：背景和听歌模式一样换成随专辑颜色的黑玻璃 + 倒影
+    nonisolated(unsafe) static var foldGlass = false
+    static var glass: Bool { stage || foldGlass }
+    /// 直板机：上下镜像——CD 架在下半屏、上滑落水；听歌模式专辑在下、歌词在上。YinDuoApp 每帧写。
+    nonisolated(unsafe) static var mirror = false
+    /// 直板机横屏听歌：Duo 半折叠上半屏那套，播放时正在放的那张原大小挪到左边，右侧专辑让开，歌词放中间空档。YinDuoApp 每帧写。
+    nonisolated(unsafe) static var land = false
+    /// 横屏：左边让开灵动岛
+    /// YinDuoApp 每帧按安全区写
+    nonisolated(unsafe) static var landPadX: CGFloat = 28
+    nonisolated(unsafe) static var landPadR: CGFloat = 28
+    /// 横屏黑胶伸出多少（竖屏 1/3）
+    static let landVinylPeek: CGFloat = 1.0 / 6
+
     /// 听歌模式专辑上沿（让开状态栏）
     static let stageTop: CGFloat = 70
     /// 听歌模式歌名歌手占的高度（专辑下沿到歌词之间）
@@ -547,6 +617,16 @@ enum FoldFlowLayout {
     /// 播放态歌词那一格：两侧专辑让开后中间的空档（屏幕坐标；歌词中心 = 中间那张的中心）
     static func lyricSlot(width: CGFloat, foldH: CGFloat) -> CGRect {
         let g = geometry(width: width, foldH: foldH)
+        if land {
+            // 当前专辑挪到左边后，它右沿到右侧让开那张朝里那条边之间
+            let left = landPadX + g.side + 24
+            let right = min(width - landPadR, g.center.x + g.x(1) + push(width: width, g) - g.side * 0.32 - 16)
+            return CGRect(x: left, y: g.center.y - g.side / 2, width: max(160, right - left), height: g.side)
+        }
+        if stage && mirror {
+            let top: CGFloat = 80, bottom = g.center.y - g.side / 2 - 16
+            return CGRect(x: 28, y: top, width: width - 56, height: max(80, bottom - top))
+        }
         if stage {
             let top = g.center.y + g.side / 2 + stageCaptionH
             return CGRect(x: 28, y: top, width: width - 56, height: max(80, foldH - top))
@@ -595,6 +675,9 @@ struct FoldFlowState: Equatable {
     var playing = false
     /// 收拢进度（拖动中 1，松手展开回 0）
     var stack: CGFloat = 0
+    /// 正在放那首在 covers 里的下标 / 是否在出声（直板机听歌模式：那张盒子伸出黑胶）
+    var nowIndex = 0
+    var nowPlaying = false
 
     /// 第 i 张画哪张封面。听歌模式一律用队列封面：点播放后「正在放的封面」会先清空再装新的，换来换去闪一下
     func url(_ i: Int) -> URL? {
@@ -623,6 +706,8 @@ extension FoldFlowState {
         self.shift = shift
         self.turns = turns
         playing = player.isPlaying && (player.queue.isEmpty || center == player.index)
+        nowIndex = player.queue.isEmpty ? 0 : player.index
+        nowPlaying = player.isPlaying
         if !player.queue.isEmpty, center != player.index {
             // 浏览到别的歌：背面只有队列里有的那几样
             let song = player.queue[center]
@@ -640,9 +725,12 @@ extension FoldFlowState {
 /// 封面流本体：上游 Cover Flow 的 3D 排布 + 背后一层当前封面的重虚化底色
 struct FoldCoverFlow: View, Animatable {
     @AppStorage("flowBgBlur") private var flowBgBlur: Double = 50
+    @State private var remoteBg: (url: URL, img: UIImage)?
     var state: FoldFlowState
     let size: CGSize
     let foldH: CGFloat
+    /// 不画底色：直板机鱼池选专辑，专辑直接浮在鱼池上
+    var bare = false
 
     var animatableData: AnimatablePair<AnimatablePair<CGFloat, CGFloat>, AnimatablePair<CGFloat, AnimatablePair<CGFloat, CGFloat>>> {
         get { AnimatablePair(AnimatablePair(state.shift, state.turns), AnimatablePair(state.spread, AnimatablePair(state.drop, state.stack))) }
@@ -667,17 +755,29 @@ struct FoldCoverFlow: View, Animatable {
         ZStack(alignment: .topLeading) {
             // 底色：正在放那首的封面重虚化压暗（和「完全虚化」一个路数），斜着的封面压在上面不显得空
             // 卡片按离中间远近给负 zIndex（远的垫底），底色得压得更低，不然两侧卡片全被它盖住
-            backdrop.zIndex(-1_000)
+            if !bare { (FoldFlowLayout.glass ? AnyView(glassBackdrop) : AnyView(backdrop)).zIndex(-1_000) }
             ForEach(Array(range), id: \.self) { i in
                 let d = CGFloat(i) - position
                 let centered = i == state.center
                 // 中间那张：播放态沉下去（缩小、淡掉、往下沉）；往下滑时跟着往水里掉
-                let sink = centered ? max(spread, drop) : 0
-                let sinkY = centered ? spread * g.side * 0.35 + drop * (size.height - g.center.y + g.side * 0.2) : 0
+                let sink = centered ? (FoldFlowLayout.land ? drop : max(spread, drop)) : 0
+                let landX: CGFloat = !FoldFlowLayout.land ? 0
+                    : centered ? -(g.center.x - g.side / 2 - FoldFlowLayout.landPadX) * spread
+                    : d < 0 ? -size.width * 0.6 * spread : 0
+                let sinkY = !centered ? 0 : FoldFlowLayout.land ? drop * (size.height - g.center.y + g.side * 0.2) : FoldFlowLayout.mirror
+                    ? -(spread * g.side * 0.35 + drop * (g.center.y + g.side * 0.7))   // 镜像：往上落水
+                    : spread * g.side * 0.35 + drop * (size.height - g.center.y + g.side * 0.2)
                 let f = centered ? flip : 0
                 ZStack(alignment: .topLeading) {
+                    // 正在放那张从盒子顶上伸出黑胶，放着 1/3、暂停收回一半（代替原来的播放 / 暂停小圆钮）
+                    FlowVinyl(url: state.url(i), side: g.side)
+                        .offset(y: -g.side * 0.92 * (i == state.nowIndex ? (state.nowPlaying ? (FoldFlowLayout.land ? FoldFlowLayout.landVinylPeek : 1.0 / 3) : 1.0 / 12 * (FoldFlowLayout.land ? 1 : 2)) : 0))
+                        .animation(.spring(response: 0.5, dampingFraction: 0.8), value: i == state.nowIndex && state.nowPlaying)
+                        .animation(.spring(response: 0.5, dampingFraction: 0.8), value: state.nowIndex)
+                        .projectionEffect(ProjectionTransform(g.transform(d, flip: f)))
                     card(i, distance: d, flip: f, side: g.side)
                         .projectionEffect(ProjectionTransform(g.transform(d, flip: f)))
+                        .opacity(g.coverOpacity(d, flip: f))
                     // 盒子厚度：靠外那侧的书脊（正对着的时候侧对屏幕，看不见）
                     if g.spineFacing(d, flip: f) > 0.035 {
                         spine(i, facing: g.spineFacing(d, flip: f), g: g)
@@ -688,15 +788,37 @@ struct FoldCoverFlow: View, Animatable {
                     // 往水里拉：盒子以下沿为轴往前倒（像被手指按着躺进水面），拉到底差不多平躺——跟水底那只盒子一个姿态
                     .rotation3DEffect(.degrees(centered ? -Double(drop) * 62 : 0), axis: (x: 1, y: 0, z: 0),
                                       anchor: .bottom, perspective: 0.45)
-                    .modifier(FoldFlowSway(distance: d))
+                    // 听歌模式黑玻璃台面：专辑在台面上投一道倒影（同样的变形，上下翻过来贴在下沿，越往下越淡）
+                    .background(alignment: .bottom) {
+                        if FoldFlowLayout.glass && !FoldFlowLayout.mirror && drop < 0.05 {
+                            card(i, distance: d, flip: f, side: g.side)
+                                .projectionEffect(ProjectionTransform(g.transform(d, flip: f)))
+                                .opacity(g.coverOpacity(d, flip: f))
+                                .frame(width: g.side, height: g.side, alignment: .topLeading)
+                                .scaleEffect(x: 1, y: -1)   // 原地上下翻：上沿 = 专辑下沿
+                                // 两侧专辑经 3D 投影后画在自身方框外面：渐变遮罩横向放宽到好几倍，
+                                // 只按竖向渐淡，不然方框外那截倒影被遮罩切掉（两边倒影缺一块 / 整张没有）
+                                .mask(alignment: .top) {
+                                    LinearGradient(stops: [.init(color: .black.opacity(0.62), location: 0),
+                                                           .init(color: .black.opacity(0.3), location: 0.22),
+                                                           .init(color: .black.opacity(0.08), location: 0.5),
+                                                           .init(color: .clear, location: 0.72)],
+                                                   startPoint: .top, endPoint: .bottom)
+                                        .frame(width: g.side * 8, height: g.side)
+                                }
+                                .offset(y: g.side + 1)
+                                .allowsHitTesting(false)
+                        }
+                    }
                     // 字幕挂在卡片下沿：跟着卡片一起缩、一起往水里掉（不跟着翻面 / 晃）
                     .overlay(alignment: .top) { caption(i, distance: d, g: g) }
                     .scaleEffect(1 - 0.4 * sink)
                     .opacity(centered ? Double(1 - sink * sink) : 1)
-                    .offset(x: g.center.x - g.side / 2 + g.x(d) + (centered ? 0 : g.spread(d, flip: spreadFlip))
-                                + (centered ? 0 : FoldFlowModeRules.spreadX(d, push: push, amount: spread)),
+                    .offset(x: g.center.x - g.side / 2 + g.offsetX(d) + (centered ? 0 : g.spread(d, flip: spreadFlip))
+                                + (centered ? 0 : FoldFlowModeRules.spreadX(d, push: push, amount: spread)) + landX,
                             y: g.center.y - g.side / 2 + sinkY)
-                    .zIndex(-Double(abs(d)))
+                    // 离中线一样远的两张（正好各半格）层级打平会来回抢，按左右定个先后
+                    .zIndex(-Double(abs(d)) + Double(d) * 1e-4)
             }
         }
         .overlay(alignment: .topLeading) { pickedCaption(position: position, spread: spread, drop: drop) }
@@ -718,10 +840,11 @@ struct FoldCoverFlow: View, Animatable {
                                               align: .center) {
             let room = max(0, size.height - LidGeometry.foldStripH - (open.center.y + open.side / 2) - 6)
             let k = FoldFlowModeRules.captionScale(room: room, height: cap.size.height)
-            Image(decorative: cap.image, scale: 3)
+            let baked = GPUBake.captionShadowed(cap.image, key: cap.key)
+            Image(decorative: baked.0, scale: 3)
                 .resizable()
-                .frame(width: cap.size.width * k, height: cap.size.height * k)
-                .shadow(color: .black.opacity(0.5), radius: 6, y: 2)
+                .frame(width: (cap.size.width + baked.1 * 2) * k, height: (cap.size.height + baked.1 * 2) * k)
+                .padding(-baked.1 * k)
                 .frame(width: size.width)
                 .offset(y: open.center.y + open.side / 2 + 6)
                 .opacity(op)
@@ -739,10 +862,11 @@ struct FoldCoverFlow: View, Animatable {
                                               align: .center) {
             let room = max(0, size.height - LidGeometry.foldStripH - (g.center.y + g.side / 2) - 6)
             let k = FoldFlowModeRules.captionScale(room: room, height: cap.size.height)
-            Image(decorative: cap.image, scale: 3)
+            let baked = GPUBake.captionShadowed(cap.image, key: cap.key)
+            Image(decorative: baked.0, scale: 3)
                 .resizable()
-                .frame(width: cap.size.width * k, height: cap.size.height * k)
-                .shadow(color: .black.opacity(0.5), radius: 6, y: 2)
+                .frame(width: (cap.size.width + baked.1 * 2) * k, height: (cap.size.height + baked.1 * 2) * k)
+                .padding(-baked.1 * k)
                 .offset(y: g.side + 6)
                 .opacity(op * Double(1 - min(1, state.stack * 2)))
                 .allowsHitTesting(false)
@@ -755,18 +879,21 @@ struct FoldCoverFlow: View, Animatable {
         // 听歌模式：背景跟中间那张的队列封面，点播放时不因正在放的封面换新而闪
         let bgURL = FoldFlowLayout.stage && state.covers.indices.contains(state.center)
             ? (state.covers[state.center] ?? state.current) : state.current
-        let img = bgURL.flatMap { FoldCoverImageCache.image($0) }
+        // 队列封面多是远程地址：本地文件直接读，远程的用封面流缓存（没下完就先下，下完重画）
+        // 冷启动时远程封面常常还没下好（或那家图床拒了），退到正在放那首的本地封面，不落成纯色底
+        let img = bgURL.flatMap { $0.isFileURL ? FoldCoverImageCache.image($0) : (FoldFlowImageCache.cached($0) ?? (remoteBg?.url == $0 ? remoteBg?.img : nil)) }
+            ?? state.current.flatMap { $0.isFileURL ? FoldCoverImageCache.image($0) : FoldFlowImageCache.cached($0) }
         let tone = img.map(FoldShelfTone.warm) ?? FoldShelfTone.base
         return ZStack {
             tone
             if let img {
-                Image(uiImage: img)
+                // 模糊事先烤好（原来 .blur 每帧整屏重算，滑专辑时 GPU 最大头）
+                Image(uiImage: GPUBake.blurred(img, radius: flowBgBlur, key: bgURL?.absoluteString ?? "\(ObjectIdentifier(img))"))
                     .resizable()
+                    .interpolation(.medium)
                     .aspectRatio(contentMode: .fill)
                     .frame(width: size.width, height: size.height)
                     .scaleEffect(1 + min(0.4, flowBgBlur / 160))
-                    .blur(radius: flowBgBlur, opaque: true)
-                    .saturation(1.1)
                     .overlay(Color.black.opacity(0.38))
                     .clipped()
                     .id(bgURL)
@@ -775,7 +902,36 @@ struct FoldCoverFlow: View, Animatable {
             LinearGradient(colors: [.white.opacity(0.06), .clear, .black.opacity(0.28)], startPoint: .top, endPoint: .bottom)
         }
         .frame(width: size.width, height: size.height)
+        .task(id: bgURL) {
+            guard let u = bgURL, !u.isFileURL, FoldFlowImageCache.cached(u) == nil else { return }
+            // 下载失败重试两次（冷启动网络还没起来时第一次常失败）
+            for k in 0..<3 {
+                if let i = await FoldFlowImageCache.load(u), !Task.isCancelled { remoteBg = (u, i); return }
+                if Task.isCancelled { return }
+                try? await Task.sleep(for: .seconds(1 + Double(k) * 2))
+            }
+        }
         .animation(.easeInOut(duration: 0.6), value: bgURL)
+    }
+
+    /// 听歌模式：黑色玻璃台面——近黑底 + 封面色只透一点 + 上沿高光、台面反光带、细边线
+    private var glassBackdrop: some View {
+        let bgURL = state.covers.indices.contains(state.center) ? (state.covers[state.center] ?? state.current) : state.current
+        let img = bgURL.flatMap { $0.isFileURL ? FoldCoverImageCache.image($0) : FoldFlowImageCache.cached($0) }
+        let tint = img.map { GlassTint.color(of: $0, key: bgURL?.absoluteString ?? "") } ?? Color(white: 0.3)
+        // 一整块黑玻璃，没有台面分界：近黑底 + 专辑主色当「玻璃里的光」（上方一团柔光、两侧边缘一点泛光）
+        return ZStack {
+            Color(white: 0.025)
+            RadialGradient(colors: [tint.opacity(0.42), tint.opacity(0.12), .clear],
+                           center: UnitPoint(x: 0.5, y: 0.18), startRadius: 0, endRadius: max(size.width, size.height) * 0.75)
+            RadialGradient(colors: [tint.opacity(0.16), .clear],
+                           center: UnitPoint(x: 0.5, y: 1.05), startRadius: 0, endRadius: max(size.width, size.height) * 0.6)
+            LinearGradient(colors: [tint.opacity(0.10), .clear, tint.opacity(0.10)], startPoint: .leading, endPoint: .trailing)
+            // 玻璃质感：上沿极淡的白光 + 底下压暗，整块连续，没有分割线
+            LinearGradient(colors: [.white.opacity(0.05), .clear, .black.opacity(0.3)], startPoint: .top, endPoint: .bottom)
+        }
+        .frame(width: size.width, height: size.height)
+        .animation(.easeInOut(duration: 0.8), value: bgURL)
     }
 
     /// 书脊：封面最靠边那一条拉成脊，按朝向压暗
@@ -799,18 +955,14 @@ struct FoldCoverFlow: View, Animatable {
                 FoldFlowBack(info: state.info, url: url, side: side)
                     .scaleEffect(x: -1, y: 1)   // 绕竖轴转过来是镜像的，翻回来字才是正的
             } else {
+                // 原来的整面封面，只盖一张通用的「印刷纸面」贴图：纸纹颗粒、边缘轻微压暗、柔和的覆膜反光
                 FoldFlowArtwork(url: url)
                     .overlay(Color.black.opacity(g.dimming(d)))
-                    // 盒子正面的光：左上一道斜着的玻璃反光 + 顶边一条亮棱（塑料盒质感）
-                    .overlay(LinearGradient(stops: [.init(color: .white.opacity(0.13), location: 0),
-                                                    .init(color: .white.opacity(0.03), location: 0.35),
-                                                    .init(color: .clear, location: 0.6)],
-                                            startPoint: .topLeading, endPoint: .bottomTrailing))
-                    .overlay(alignment: .top) { Color.white.opacity(0.22).frame(height: 0.8) }
+                    .overlay(Image(uiImage: SleeveFinish.texture).resizable().allowsHitTesting(false))
                     .overlay(alignment: .bottomLeading) {
                         // 选中那张左下角一枚播放圆钮（QQ 同款），离开中间就淡掉
                         let k = max(0, 1 - abs(d) * 2.5) * (1 - min(1, state.stack * 2))
-                        if k > 0.01, CoverFlowRules.showsBack(flip) == false {
+                        if k > 0.01, CoverFlowRules.showsBack(flip) == false, false {
                             Image(systemName: i == state.center && state.playing ? "pause.fill" : "play.fill")
                                 .font(.system(size: side * 0.07, weight: .bold))
                                 .foregroundStyle(.black.opacity(0.8))
@@ -825,8 +977,13 @@ struct FoldCoverFlow: View, Animatable {
         }
         .frame(width: side, height: side)
         .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
-        // 盒子外沿一圈细亮边：塑料盒反光
-        .shadow(color: .black.opacity(0.35), radius: 8, x: 0, y: 5)
+        // 投影用烤好的软影贴图（原 .shadow 在 3D 变换的卡片上每帧离屏重算）
+        .background {
+            Image(uiImage: GPUBake.cardShadow)
+                .resizable()
+                .frame(width: side * 1.48, height: side * 1.48)
+                .allowsHitTesting(false)
+        }
     }
 }
 
@@ -1095,9 +1252,10 @@ enum FoldFlowImageCache {
         if let hit = cached(url) { return hit }
         if let t = inflight[url] { return await t.value }
         let t = Task<UIImage?, Never>.detached(priority: .utility) {
-            guard let (data, _) = try? await URLSession.shared.data(from: url),
+            guard let (data, _) = try? await URLSession.shared.data(from: CoverHD.url(url)),
                   let raw = UIImage(data: data) else { return nil }
-            return raw.preparingThumbnail(of: CGSize(width: 600, height: 600)) ?? raw
+            let edge = CoverHD.decodeEdge(600)
+            return raw.preparingThumbnail(of: CGSize(width: edge, height: edge)) ?? raw
         }
         inflight[url] = t
         let img = await t.value
@@ -1118,7 +1276,7 @@ struct FoldReflectionDriver: View {
     let upper: CGSize
     let pond: CGRect
     let active: Bool
-    @AppStorage("foldCover") private var style: FoldCoverStyle = .whole
+    @AppStorage("foldCover") private var style: FoldCoverStyle = .flow
 
     struct Target: Equatable {
         var url: URL?
@@ -1181,5 +1339,106 @@ enum FoldFlowDemo {
         guard let audio else { return nil }
         let now = NowSong(title: song.title, artist: song.artist, coverURL: song.coverURL, audio: audio, lrc: "")
         return Task { now }
+    }
+}
+
+/// 盒子里伸出来的黑胶：纹路 + 中间贴专辑封面
+private struct FlowVinyl: View {
+    let url: URL?
+    let side: CGFloat
+    var body: some View {
+        let d = side * 0.92
+        ZStack {
+            Circle().fill(Color(white: 0.06))
+            ForEach(0..<6, id: \.self) { k in
+                Circle().strokeBorder(.white.opacity(0.06), lineWidth: 0.6)
+                    .padding(d * (0.05 + CGFloat(k) * 0.05))
+            }
+            Circle().fill(AngularGradient(colors: [.clear, .white.opacity(0.14), .clear, .clear, .white.opacity(0.1), .clear],
+                                          center: .center))
+            FoldFlowArtwork(url: url)
+                .frame(width: d * 0.36, height: d * 0.36)
+                .clipShape(Circle())
+            Circle().fill(Color(white: 0.05)).frame(width: d * 0.04, height: d * 0.04)
+        }
+        .frame(width: d, height: d)
+        .shadow(color: .black.opacity(0.4), radius: 4, y: 2)
+        .frame(width: side, height: side)
+    }
+}
+
+/// 专辑封面通用质感贴图：代码画一次缓存，所有封面共用。不改造型，只让平图像一张真的覆膜印刷卡纸
+@MainActor
+enum SleeveFinish {
+    static let texture: UIImage = {
+        let s: CGFloat = 600
+        let r = UIGraphicsImageRenderer(size: CGSize(width: s, height: s))
+        return r.image { ctx in
+            let c = ctx.cgContext
+            let space = CGColorSpaceCreateDeviceRGB()
+            var seed: UInt64 = 0x9E3779B97F4A7C15
+            func rnd() -> CGFloat { seed = seed &* 6364136223846793005 &+ 1442695040888963407; return CGFloat(seed >> 33) / CGFloat(1 << 31) }
+            // 1. 纸纹：细密明暗颗粒（印刷卡纸不是纯平的像素）
+            for _ in 0..<5200 {
+                c.setFillColor(UIColor(white: rnd() > 0.5 ? 1 : 0, alpha: 0.018 + rnd() * 0.02).cgColor)
+                let w = 0.8 + rnd() * 1.2
+                c.fill(CGRect(x: rnd() * s, y: rnd() * s, width: w, height: w))
+            }
+            // 2. 边缘压暗：四周往里一圈很淡的暗晕（纸边吃光少）
+            if let g = CGGradient(colorsSpace: space, colors: [UIColor(white: 0, alpha: 0).cgColor, UIColor(white: 0, alpha: 0.16).cgColor] as CFArray, locations: [0.72, 1]) {
+                c.drawRadialGradient(g, startCenter: CGPoint(x: s / 2, y: s / 2), startRadius: 0,
+                                     endCenter: CGPoint(x: s / 2, y: s / 2), endRadius: s * 0.72, options: [.drawsAfterEndLocation])
+            }
+            // 3. 覆膜反光：左上一大片很柔的光，不是一道硬斜线
+            if let g = CGGradient(colorsSpace: space, colors: [UIColor(white: 1, alpha: 0.14).cgColor, UIColor(white: 1, alpha: 0).cgColor] as CFArray, locations: [0, 1]) {
+                c.drawRadialGradient(g, startCenter: CGPoint(x: s * 0.18, y: s * 0.12), startRadius: 0,
+                                     endCenter: CGPoint(x: s * 0.18, y: s * 0.12), endRadius: s * 0.75, options: [])
+            }
+            // 4. 纸边：上、左一线亮（受光），下、右一线暗；四个角略磨圆发白
+            c.setFillColor(UIColor(white: 1, alpha: 0.2).cgColor)
+            c.fill(CGRect(x: 0, y: 0, width: s, height: 1.5)); c.fill(CGRect(x: 0, y: 0, width: 1.2, height: s))
+            c.setFillColor(UIColor(white: 0, alpha: 0.28).cgColor)
+            c.fill(CGRect(x: 0, y: s - 1.5, width: s, height: 1.5)); c.fill(CGRect(x: s - 1.2, y: 0, width: 1.2, height: s))
+            for p in [CGPoint(x: 0, y: 0), CGPoint(x: s, y: 0), CGPoint(x: 0, y: s), CGPoint(x: s, y: s)] {
+                if let g = CGGradient(colorsSpace: space, colors: [UIColor(white: 1, alpha: 0.16).cgColor, UIColor(white: 1, alpha: 0).cgColor] as CFArray, locations: [0, 1]) {
+                    c.drawRadialGradient(g, startCenter: p, startRadius: 0, endCenter: p, endRadius: 7, options: [])
+                }
+            }
+            // 5. 少量使用痕迹：几道极淡的细擦痕
+            c.setLineCap(.round)
+            for _ in 0..<10 {
+                let x = rnd() * s, y = rnd() * s, len = 15 + rnd() * 50, ang = -0.5 + rnd()
+                c.setStrokeColor(UIColor(white: 1, alpha: 0.035 + rnd() * 0.03).cgColor)
+                c.setLineWidth(0.6)
+                c.move(to: CGPoint(x: x, y: y)); c.addLine(to: CGPoint(x: x + cos(ang) * len, y: y + sin(ang) * len)); c.strokePath()
+            }
+        }
+    }()
+}
+
+
+/// 黑玻璃的光线颜色：专辑缩到 1 像素取平均色，提饱和、定亮度（太灰的封面就给冷白）
+@MainActor
+enum GlassTint {
+    private static var cache: [String: Color] = [:]
+
+    static func color(of image: UIImage, key: String) -> Color {
+        if let c = cache[key] { return c }
+        var px = [UInt8](repeating: 0, count: 4)
+        let cs = CGColorSpaceCreateDeviceRGB()
+        if let cg = image.cgImage,
+           let ctx = CGContext(data: &px, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                               space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
+            ctx.interpolationQuality = .medium
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        }
+        var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        UIColor(red: CGFloat(px[0]) / 255, green: CGFloat(px[1]) / 255, blue: CGFloat(px[2]) / 255, alpha: 1)
+            .getHue(&h, saturation: &s, brightness: &b, alpha: &a)
+        let c = s < 0.12 ? Color(hue: 0.6, saturation: 0.08, brightness: 0.85)
+                         : Color(hue: Double(h), saturation: Double(min(1, s * 1.6 + 0.15)), brightness: 0.9)
+        if cache.count > 64 { cache.removeAll() }
+        cache[key] = c
+        return c
     }
 }

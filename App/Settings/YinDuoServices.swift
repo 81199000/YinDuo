@@ -4,13 +4,16 @@ import UIKit
 // 音多自家服务：版本更新 / 用户数统计 / 通知 / 关于里的抖音。
 // 统计不接任何 SDK：启动时用 UA「YinDuo-iOS/<版本>」读一次 dl.oneduo.app 上的软件源，
 // 后端 oneduo_usage.py 按这个路径 + UA 数每天的独立设备（同抖多、果多一套）。
-// 通知：同一个桶里的 notice.json，发布用 scripts/publish-notice.py；新通知进 App 弹一次，设置里有通知列表和红点。
+// 通知：跟抖多 / 果多 / 一键签共用 oneduo/notices.json（发布用 oneduo-release/notice.py，apps / versions 按 App 过滤）；
+// 新通知进 App 弹一次，设置里有通知列表和红点。
 
 // MARK: - 远端配置
 
 enum YinDuoRemote {
     static let sourceURL = URL(string: "https://dl.oneduo.app/yinduo/yinduo.json")!
-    static let noticeURL = URL(string: "https://dl.oneduo.app/yinduo/notice.json")!
+    static let noticeURL = URL(string: "https://dl.oneduo.app/oneduo/notices.json")!
+    /// 在统一通知里的 App 名
+    static let noticeApp = "yinduo"
     static var userAgent: String { "YinDuo-iOS/\(YinDuoAbout.version)" }
 
     static func get(_ url: URL) async -> Data? {
@@ -148,8 +151,10 @@ struct YinDuoNotice: Codable, Identifiable, Equatable {
     var action: String?
     /// 进 App 弹一次（默认是）；false 只进列表、亮红点。
     var popup: Bool?
-    /// 只给某些版本看（如 "<0.11.0"、">=0.10.0"）；空 = 全部。
-    var versions: String?
+    /// 只发给哪些 App（douduo / guoduo / oneduo / yinduo）；空 = 全部。
+    var apps: [String]?
+    /// 按 App 限版本：{"yinduo": "<0.11.0"}；没写 = 全部版本。
+    var versions: [String: String]?
 
     var link: URL? { url.flatMap(URL.init(string:)) }
 }
@@ -183,7 +188,7 @@ final class YinDuoNotices: ObservableObject {
     }
 
     private func apply(_ list: [YinDuoNotice]) {
-        items = list.filter { Self.matches($0.versions, YinDuoAbout.version) }
+        items = list.filter { Self.applies($0, app: YinDuoRemote.noticeApp, version: YinDuoAbout.version) }
         if let d = try? JSONEncoder().encode(items) { cacheRaw = String(decoding: d, as: UTF8.self) }
         let shown = Set(shownRaw.split(separator: ",").map(String.init))
         if popup == nil, let n = items.first(where: { $0.popup != false && !shown.contains($0.id) && !read.contains($0.id) }) {
@@ -193,10 +198,16 @@ final class YinDuoNotices: ObservableObject {
         }
     }
 
-    /// notice.json：{"notices":[{id,title,body,date,url,action,popup,versions}]}，新的在前。
+    /// notices.json：{"notices":[{id,title,body,date,url,action,popup,apps,versions}]}，新的在前。单条解析不了就跳过。
     nonisolated static func parse(_ data: Data) -> [YinDuoNotice] {
-        struct Box: Decodable { let notices: [YinDuoNotice] }
-        return (try? JSONDecoder().decode(Box.self, from: data))?.notices ?? []
+        struct Loose: Decodable { let item: YinDuoNotice?; init(from d: Decoder) throws { item = try? YinDuoNotice(from: d) } }
+        struct Box: Decodable { let notices: [Loose] }
+        return (try? JSONDecoder().decode(Box.self, from: data))?.notices.compactMap(\.item) ?? []
+    }
+
+    nonisolated static func applies(_ n: YinDuoNotice, app: String, version: String) -> Bool {
+        if let apps = n.apps, !apps.isEmpty, !apps.contains(app) { return false }
+        return matches(n.versions?[app], version)
     }
 
     /// 版本条件："<0.11.0" / "<=…" / ">=…" / ">…" / "=…"，多个用空格隔开（同时满足）。
@@ -264,6 +275,15 @@ struct YinDuoServicesHost: ViewModifier {
             d.set(false, forKey: PondSFX.impactKey)
             d.set(true, forKey: "migrate.impactOff.v1")
         }
+        // 极简设置：歌词只留顶部 / 卡拉OK / 不显示，选过已隐藏模式的迁到顶部歌词（一次）
+        if !d.bool(forKey: "migrate.simpleLyricMode.v1") {
+            if let raw = d.string(forKey: "lyricMode2"), let m = LyricMode(rawValue: raw), !LyricMode.simple.contains(m) {
+                d.set(LyricMode.lid.rawValue, forKey: "lyricMode2")
+            }
+            d.set(true, forKey: "migrate.simpleLyricMode.v1")
+        }
+        // 秒开缓存不再给开关：一律开
+        d.set(true, forKey: WarmCache.enabledKey)
         // 听歌模式染色已下线：清掉旧键
         d.removeObject(forKey: "listeningModeTint")
         d.removeObject(forKey: "listeningModeTintStrength")

@@ -67,6 +67,6 @@ grep -q 'onCoverLong: { set(album: !albumOpen) }' App/MusicDock.swift || fail "�
 grep -q 'coverLongFired = true; onCoverLong()' App/MusicDock.swift || fail "黑胶：点 = 听歌模式，长按 = 专辑卡"
 ! grep -q 'detailCoverRect.insetBy\|stirsCover' App/LyricLid.swift || fail "盖板不再开窗"
 grep -q 'Toggle("水底封面"' App/PondPicker.swift || fail "设置里要有「水底封面」开关"
-grep -q '"水面反光"' App/PondPicker.swift || fail "设置里要有「水面反光」滑条"
+grep -q 'CoverSink.defaultGlare' App/CoverSink.swift || fail "水面反光要有默认值（设置里已不露滑条）"
 grep -q 'defaultGlare = 0.45' App/CoverSink.swift || fail "反光默认 0.45"
 echo "cover-resident: source guards passed"

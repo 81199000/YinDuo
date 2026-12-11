@@ -41,6 +41,7 @@ struct PlayQueuePage: View {
     @Binding var editing: Bool
     @State private var confirmClear = false
     @ObservedObject private var offline = YDAggOffline.shared   // 置灰 / 改用（探测定论后由 settle 发布，不盯整张探测表）
+    @ObservedObject private var dl = YDDownload.shared
 
     var body: some View {
         VStack(spacing: 0) {
@@ -77,6 +78,9 @@ struct PlayQueuePage: View {
         }
     }
 
+    /// 待播里还没下载、也没在下的歌（「全部下载」一键入队）。
+    private var toDownload: [YDSong] { player.queue.filter { !dl.isDownloaded($0) && !dl.isPending($0) } }
+
     private var upcoming: Int { max(0, player.queue.count - player.index - 1) }
 
     private var toolbar: some View {
@@ -93,6 +97,12 @@ struct PlayQueuePage: View {
             }
             .disabled(player.queue.count < 2)
             .accessibilityIdentifier("playQueueSort")
+            pill(toDownload.isEmpty ? "已全下" : "全部下载", icon: "arrow.down.circle", tint: nil) {
+                let go = toDownload
+                Task { await dl.enqueue(go, collection: nil, name: nil, quality: AggDownloadPrefs.quality) }
+            }
+            .disabled(toDownload.isEmpty)
+            .accessibilityIdentifier("playQueueDownloadAll")
             pill("清空后面的", icon: "text.badge.minus", tint: nil) { confirmClear = true }
                 .disabled(upcoming == 0)
                 .accessibilityIdentifier("playQueueClear")
@@ -137,12 +147,14 @@ struct PlayQueuePage: View {
                 }
                 Spacer(minLength: 6)
                 PlatformDots(lit: [Platform(rawValue: s.provider) ?? .qishui])
+                Color.clear.frame(width: editing ? 0 : 36)   // 给行尾下载键让位
             }
             .padding(.vertical, 5)
             .opacity(offline.state(s).isGrey && !current ? 0.4 : 1)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .overlay(alignment: .trailing) { if !editing { downloadIcon(s) } }
         .listRowBackground(current ? Color.cyan.opacity(0.14) : Color.clear)
         .listRowSeparatorTint(.white.opacity(0.08))
         .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
@@ -156,8 +168,26 @@ struct PlayQueuePage: View {
         .accessibilityIdentifier("playQueueRow.\(i)")
     }
 
+    /// 行尾下载键：点一下按默认音质入队；下载中 / 已下载只显示状态。
+    private func downloadIcon(_ s: YDSong) -> some View {
+        let done = dl.isDownloaded(s), busy = dl.isPending(s)
+        return Button {
+            guard !done, !busy else { return }
+            Task { await dl.enqueue([s], collection: nil, name: nil, quality: AggDownloadPrefs.quality) }
+        } label: {
+            Image(systemName: done ? "arrow.down.circle.fill" : busy ? "arrow.down.circle.dotted" : "arrow.down.circle")
+                .font(.system(size: 20))
+                .foregroundStyle(done ? Color.cyan : .white.opacity(busy ? 0.5 : 0.8))
+                .frame(width: 40, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(done ? "已下载" : busy ? "下载中" : "下载")
+    }
+
     private var footer: String {
-        var parts = ["点一首直接跳过去放；左滑删除（正在放的不能删）；点「排序」后拖右边把手调整顺序。",
+        var parts = ["点右边箭头下载这首，顶上「全部下载」一次下完整个清单。",
+                     "点一首直接跳过去放；左滑删除（正在放的不能删）；点「排序」后拖右边把手调整顺序。",
                      "在任何歌曲列表里长按一首 →「下一首播放」，它就排到正在放的这首后面。"]
         if player.isFeed { parts.append("现在放的是推荐流，放到最后几首会自动往后续歌；「清空后面的」会停掉自动续。") }
         return parts.joined(separator: "\n")

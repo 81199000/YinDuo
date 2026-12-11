@@ -223,6 +223,39 @@ public final class YDDownload: ObservableObject {
         return tracks.count
     }
 
+    /// 正在放的这首直接存成离线：播放时已经拿到的整份本地文件，复制一份交给离线库（同样做大小 + 解码 + 时长校验），
+    /// 再按这份文件的档位入队——下载队列看到库里已有就直接标完成，不再联网重下。
+    /// 文件不是普通 mp3 / flac / m4a、时长对不上等任何一步不成立 → 返回 false，调用方照常走联网下载。
+    public func adoptPlaying(_ song: YDSong, file: URL, platform: String) async -> Bool {
+        guard file.isFileURL, song.duration > 0, let track = coreTrack(song),
+              let handle = try? FileHandle(forReadingFrom: file) else { return false }
+        let header = (try? handle.read(upToCount: 64)) ?? Data()
+        try? handle.close()
+        guard let format = CustomSourceDownload.format(header: header),
+              let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 0 else { return false }
+        let bytes = Int64(size)
+        let served = CustomSourceDownload.servedQuality(header: header, format: format, byteCount: bytes, duration: song.duration)
+            ?? .exhigh
+        let identity = OfflineAudioIdentity(accountScope: DownloadManager.scope, trackID: track.id,
+                                            source: CustomSourceDownload.source, quality: served.rawValue,
+                                            format: format, contentMD5: "")
+        let descriptor = OfflineAudioDescriptor(identity: identity, byteCount: bytes, duration: song.duration)
+        guard (try? descriptor.validate()) != nil else { return false }
+        let temp = root.appendingPathComponent("adopt-\(UUID().uuidString).\(format.rawValue)")
+        do {
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            try FileManager.default.copyItem(at: file, to: temp)
+            try await store.importDownload(at: temp, descriptor: descriptor)
+        } catch {
+            try? FileManager.default.removeItem(at: temp)
+            NSLog("YDDL adopt failed track=%lld %@", Int64(track.id), String(describing: error))
+            return false
+        }
+        record(track.id, .init(origin: song.provider, platform: platform, encrypted: false, quality: served.rawValue))
+        await manager.enqueue(tracks: [track], owner: "single:\(track.id)", name: nil, quality: served.rawValue, allowsMetered: true)
+        return true
+    }
+
     public func pause(_ id: UUID) async { await manager.pause(id) }
     public func resume(_ id: UUID) async { await manager.resume(id, allowsMetered: true) }
     public func cancel(_ id: UUID) async { await manager.cancel(id) }

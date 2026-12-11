@@ -1,10 +1,16 @@
+import UIKit
 import CodaCore
 import PondKit
 import SwiftUI
 
 @main
 struct YinDuoApp: App {
-    init() { AppFonts.register(); AggDebug.bootstrap() }
+    init() {
+        AppFonts.register(); AggDebug.bootstrap()
+        // 歌词「字体背景」改成默认关：老用户之前存过的开也一次性关掉，要用去设置里打开
+        let d = UserDefaults.standard
+        if !d.bool(forKey: "lyricHaloOffMigrated") { d.set(false, forKey: "lyricHalo"); d.set(true, forKey: "lyricHaloOffMigrated") }
+    }
     var body: some Scene {
         WindowGroup { YinDuoRoot().preferredColorScheme(.dark).statusBarHidden().persistentSystemOverlays(.hidden).defersSystemGestures(on: .bottom) }
     }
@@ -23,7 +29,7 @@ struct YinDuoRoot: View {
     @AppStorage("lyricFont") private var lyricFont = AppFonts.brush
     @AppStorage("lyricMode2") private var lyricMode: LyricMode = .lid
     @AppStorage("lyricTemplate") private var lyricTemplate = "karaoke"
-    @AppStorage("foldCover") private var foldCover: FoldCoverStyle = .whole
+    @AppStorage("foldCover") private var foldCover: FoldCoverStyle = .flow
     @State private var lid = LidState()
     @State private var dropper = LidDropper()
     @State private var lidWidths = LidWidthCache()
@@ -35,16 +41,30 @@ struct YinDuoRoot: View {
     @State private var shelfUp = false
     @AppStorage(ListenMode.key) private var listenMode = false
     @ObservedObject private var sink = CoverSink.shared
+    @ObservedObject private var dockPanel = DockPanelState.shared
+
+    private func pondCoverTour(layout: StageLayout, sideListen: Bool) -> CGRect? {
+        guard sink.shown, !layout.fold, !listenMode, !shelfUp, !sideListen, !player.queue.isEmpty,
+              sink.rect.width > 20 else { return nil }
+        return sink.rect.offsetBy(dx: layout.pond.minX, dy: layout.pond.minY)
+    }
 
     var body: some View {
         GeometryReader { geo in
-            let layout = StageLayout(geo, hingeOpen: hingeDeg != nil && !hingeClosed, hingeDegrees: hingeDeg)
-            let band = layout.lyricBand(mode: lyricMode)
+            let layout = StageLayout(geo, hingeOpen: hingeDeg != nil && !hingeClosed, hingeDegrees: hingeDeg,
+                                     pondLeft: lyricMode == .lid)
+            // 上下半折叠：上半屏固定是专辑排 + 逐字歌词（字穿过折痕掉进池子），跟「鱼池歌词」选顶部 / 中间无关
+            let lm: LyricMode = layout.horizontalFold && lyricMode != .off ? .lid : lyricMode
+            let band = layout.lyricBand(mode: lm)
             ZStack(alignment: .topLeading) {
                 Color.black
                 // 睡眠：歌词、上半屏、底栏都不画（连带它们的 TimelineView 一起停），只留鱼池 + 睡眠层
                 let awake = !sleep.active
-                if awake && layout.fold && !(lyricMode == .lid && layout.horizontalFold) {
+                // 左右半折叠（横屏，折痕竖着）：左半屏放外屏那套听歌页，右半屏鱼池
+                let sideListen = awake && lm == .lid && layout.fold && !layout.horizontalFold
+                // 鱼池只当背景（左右半折叠听歌 / 调出专辑架）：锁 30 帧
+                let _ = { controller.fpsLimit = dockPanel.open ? 15 : (sideListen || shelfUp) ? 30 : 0 }()
+                if awake && layout.fold && !(lm == .lid && layout.horizontalFold) && !sideListen {
                     TopPanel(player: player)
                         .frame(width: layout.lyrics.width, height: layout.lyrics.height)
                         .offset(x: layout.lyrics.minX, y: layout.lyrics.minY)
@@ -57,53 +77,87 @@ struct YinDuoRoot: View {
                         .frame(width: geo.size.width, height: max(layout.pond.minY - layout.lyrics.maxY, 0))
                         .offset(y: layout.lyrics.maxY)
                         .allowsHitTesting(false)
-                } else if awake && lyricMode != .float && lyricMode != .lid {
+                } else if awake && !(listenMode && !layout.fold) && lm != .float && lm != .lid {
                     // 全屏鱼池：歌词那一带加衬底，把池底卵石/鱼的花纹压下去
                     LyricBackdrop(style: backing, band: band, size: geo.size)
                 }
                 if awake {
-                LyricsCanvas(engine: engine, floater: floater, player: player, controller: controller, mode: lyricMode,
+                LyricsCanvas(engine: engine, floater: floater, player: player, controller: controller, mode: lm,
                              stage: .init(sky: layout.lyrics, pond: layout.pond, fold: layout.fold, font: lyricFont))
                     .frame(width: geo.size.width, height: geo.size.height)
                 }
-                if awake && (lyricMode == .karaoke || lyricMode == .scroll) {
-                    LineLyrics(mode: lyricMode, player: player, font: lyricFont, band: band, size: geo.size)
+                // 听歌模式（展开）：直接用半折叠这块上半屏，铺满整屏，字不掉水。跟鱼池歌词选哪种无关
+                let listen = listenMode && !layout.fold
+                if awake && !listen && (lm == .karaoke || lm == .scroll) {
+                    LineLyrics(mode: lm, player: player, font: lyricFont, band: band, size: geo.size)
                 }
-                // 听歌模式（展开）：直接用半折叠这块上半屏，铺满整屏，字不掉水
-                let listen = listenMode && !layout.fold && lyricMode == .lid
-                let _ = { FoldFlowLayout.stage = listen && awake }()
-                if awake && lyricMode == .lid && (!layout.fold || layout.horizontalFold) {
+                // 鱼池中间歌词：唱完的字从中间那行原地掉进水里
+                let centerDrop = awake && !listen && !layout.fold && lm == .karaoke
+                let _ = {
+                    dropper.anchor = centerDrop ? LidDropper.Anchor(
+                        center: PondCenterLyric.center(band: band, size: PondCenterLyric.fontSize("一", font: lyricFont, band: band)),
+                        size: { [lyricFont, band] in PondCenterLyric.fontSize($0, font: lyricFont, band: band) }) : nil
+                }()
+                if centerDrop {
+                    LidDropCanvas(dropper: dropper, player: player, controller: controller,
+                                  geo: LidGeometry(size: geo.size, state: lid, topInset: 0),
+                                  pond: layout.pond, font: lyricFont)
+                        .frame(width: geo.size.width, height: geo.size.height)
+                }
+                // 直板机横屏听歌：照 Duo 半折叠上半屏那套——专辑一排居中，播放时两侧让开、歌词在中间
+                let landCandy = DeviceForm.candybar && geo.size.width > geo.size.height
+                let _ = { FoldFlowLayout.stage = ((listen && !landCandy) || sideListen) && awake }()
+                let _ = { FoldFlowLayout.land = listen && landCandy && awake }()
+                let _ = { FoldFlowLayout.foldGlass = awake && layout.horizontalFold }()
+                let _ = {
+                    let s = LidGeometry.systemSides   // 根视图忽略了安全区，从窗口取
+                    FoldFlowLayout.landPadX = max(28, s.left + 12)
+                    FoldFlowLayout.landPadR = max(28, s.right + 12)
+                }()
+                // 直板机：CD 架从下半屏弹出、上滑播放；听歌模式专辑在下、歌词在上
+                // 鱼池专辑架两种机型都从下面出；听歌模式只有直板机镜像（Duo 仍专辑在上歌词在下）
+                let _ = { FoldFlowLayout.mirror = awake && ((DeviceForm.candybar && listen && !landCandy) || (shelfUp && !listen)) }()
+                if awake && (lm == .lid || listen) && (!layout.fold || layout.horizontalFold) {
                     let top = LidGeometry.systemTop   // 只用来让开摄像头开孔
                     let lw = lidWidths.width(player.lines, font: lyricFont)
                     let cam = StageLayout.camera(geo)
                     // 半折叠：盖板自动拉到折痕，铺满上半屏（封面 + 信息 + 歌词）；字穿过折痕掉进下半屏的池子
-                    let foldH: CGFloat? = layout.horizontalFold ? layout.lyrics.maxY : listen ? geo.size.height : nil
+                    let foldH: CGFloat? = layout.horizontalFold ? layout.lyrics.maxY
+                        : listen ? geo.size.height : nil
                     let lidGeo = LidGeometry(size: geo.size, state: lid, topInset: top, lyricW: lw, camera: cam,
                                              foldH: foldH, flowLyric: foldH != nil && (foldCover == .flow || listen),
                                              screenRadius: LidGeometry.systemCorner)
                     LyricLid(player: player, state: $lid, size: geo.size, font: lyricFont, templateID: lyricTemplate,
-                             topInset: top, lyricW: lw, camera: cam, foldH: foldH, forceFlow: listen)
+                             topInset: top, lyricW: lw, camera: cam, foldH: foldH, forceFlow: listen && !landCandy)
                     if !listen {
                         LidDropCanvas(dropper: dropper, player: player, controller: controller, geo: lidGeo,
                                       pond: layout.pond, font: lyricFont)
                             .frame(width: geo.size.width, height: geo.size.height)
                     }
                 }
-                CoverSinkDriver(player: player, controller: controller, size: geo.size, pond: layout.pond,
+                if sideListen {
+                    LyricLid(player: player, state: $lid, size: layout.lyrics.size, font: lyricFont, templateID: lyricTemplate,
+                             topInset: LidGeometry.systemTop, lyricW: lidWidths.width(player.lines, font: lyricFont),
+                             camera: nil, foldH: layout.lyrics.height, forceFlow: true)
+                        .frame(width: layout.lyrics.width, height: layout.lyrics.height, alignment: .topLeading)
+                        .clipped()
+                        .offset(x: layout.lyrics.minX, y: layout.lyrics.minY)
+                }
+                CoverSinkDriver(player: player, controller: controller, size: geo.size, pond: layout.pond, bare: sideListen,
                                 camera: StageLayout.camera(geo), fold: layout.fold,
-                                lidOpen: awake && lyricMode == .lid && lid.open, font: lyricFont,
-                                foldFlow: awake && lyricMode == .lid && ((layout.horizontalFold && foldCover == .flow) || listen))
+                                lidOpen: awake && lm == .lid && lid.open, font: lyricFont,
+                                foldFlow: awake && ((lm == .lid && layout.horizontalFold && foldCover == .flow) || listen))
                     .frame(width: 0, height: 0)
                 // 半折叠上半屏是封面类样式：封面在下半屏水面靠折痕处投个轻倒影
                 FoldReflectionDriver(player: player, controller: controller,
                                      upper: CGSize(width: geo.size.width, height: layout.lyrics.maxY), pond: layout.pond,
-                                     active: awake && lyricMode == .lid && layout.horizontalFold && !sleep.active)
+                                     active: awake && lm == .lid && layout.horizontalFold && !sleep.active)
                     .frame(width: 0, height: 0)
                 Color.clear.frame(width: 0, height: 0)
                     // 睡眠期间鱼池明暗归睡眠管，这里不碰。展开：整屏听歌页盖住，鱼池停；
                     // 半折叠只有盖板歌词时停（别的歌词模式字画在鱼池上，停了就没字了）
                     // 半折叠不进听歌模式（半折叠就是看鱼池的姿势），开关留着，展开回来接着生效
-                    .onChange(of: listenMode && !layout.fold && lyricMode == .lid && !sleep.active, initial: true) { _, on in
+                    .onChange(of: listenMode && !layout.fold && !sleep.active, initial: true) { _, on in
                         guard !sleep.active else { return }
                         ListenMode.apply(on, controller: controller)
                         if on { shelfUp = false }
@@ -118,12 +172,22 @@ struct YinDuoRoot: View {
                 Color.clear.frame(width: 0, height: 0)
                     .onChange(of: layout.fold, initial: true) { _, f in sink.folded = f; if f { shelfUp = false } }
                     .onChange(of: sink.pickRequest) { _, _ in if !layout.fold && !player.queue.isEmpty { shelfUp = true } }
+                    // 操作介绍：水里的专辑能点（平放、不在听歌模式、专辑架没捞起来）时才登记它的位置
+                    .onChange(of: pondCoverTour(layout: layout, sideListen: sideListen), initial: true) { _, r in
+                        OpsTour.shared.frames[.pondCover] = r
+                    }
                 if awake {
                     // 「我的 → 外观」在面板里左推进入、右滑返回（不再弹系统卡片）；POND_PICKER / POND_SFX_PAGE 也直达这里
-                    MusicDock(player: player, area: layout.pond, size: geo.size, appearance: {
+                    // 左右半折叠听歌：胶囊只放右屏（听歌页那半）
+                    let dockRect = sideListen ? layout.lyrics : CGRect(origin: .zero, size: geo.size)
+                    MusicDock(player: player, area: sideListen ? layout.lyrics.offsetBy(dx: -dockRect.minX, dy: 0) : layout.pond,
+                              size: dockRect.size, appearance: {
                         AnyView(PondPickerForm(controller: controller, lyricFont: $lyricFont, lyricMode: $lyricMode, backing: $backing,
                                                lyricTemplate: $lyricTemplate, embedded: true, player: player))
                     }, onSleep: { withAnimation(.easeInOut(duration: 0.8)) { sleep.enter() } })
+                    .frame(width: dockRect.width, height: dockRect.height)
+                    .offset(x: dockRect.minX)
+                    .zIndex(60)   // 菜单胶囊盖在鱼池弹出的专辑架上面
                 }
                 if sleep.active {
                     SleepOverlay(sleep: sleep, player: player, layout: layout, size: geo.size)
@@ -148,10 +212,16 @@ struct YinDuoRoot: View {
             UIApplication.shared.isIdleTimerDisabled = SleepClock.keepScreenAwake(foreground: true)   // 启动在前台：不息屏
             controller.onEvent = { e in MainActor.assumeIsolated { PondSFX.shared.handle(e) } }
             CoverSink.shared.attach(controller)
+            if let bed = UserDefaults.standard.string(forKey: PondBedStore.key) {   // 用户选过的池底（含自己的照片）
+                PondBedStore.apply(bed, to: controller)
+            }
             if let saved = UserDefaults.standard.string(forKey: PondFishStore.key) {   // 用户在设置里勾过的鱼
                 controller.setFish(PondFishStore.decode(saved, catalog: controller.catalog))
             }
             if ProcessInfo.processInfo.environment["YD_LID_OPEN"] == "1" { lid.open = true }
+            if ProcessInfo.processInfo.environment["YD_SHELF"] == "1" {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { if !player.queue.isEmpty { shelfUp = true } }
+            }
             _ = PondSFX.shared    // 选了环境底声的话启动就起播
             player.startFusionIfIdle()
             sleep.attach(player: player, controller: controller)
@@ -180,6 +250,7 @@ struct YinDuoRoot: View {
             PondSFX.shared.appActive = on
             if player.onScreen != on { player.onScreen = on }
             if ph == .active { YDDownload.shared.resumeAfterForeground() }   // 下载：回前台补回被挂起的传输
+            if ph == .active { GripReveal.shared.poke() }   // 每次回到 App：拉条亮出来提示一下，3 秒后照常淡出
         }
     }
 
@@ -203,6 +274,20 @@ struct RoundButton: View {
     }
 }
 
+/// 机型形态：折叠屏 / 直板机。调试：POND_CANDY=1 / 0 强制。
+enum DeviceForm {
+    static let foldableModels: Set<String> = ["iPhone19,4"]
+    /// 折叠屏（Duo）；POND_CANDY=0 的模拟器也当折叠屏
+    static let foldable: Bool = {
+        if let v = ProcessInfo.processInfo.environment["POND_CANDY"] { return v == "0" }
+        return foldableModels.contains(FCDeviceInfo.identifier)
+    }()
+    static let candybar: Bool = {
+        if let v = ProcessInfo.processInfo.environment["POND_CANDY"] { return v == "1" }
+        return UIDevice.current.userInterfaceIdiom == .phone && !foldableModels.contains(FCDeviceInfo.identifier)
+    }()
+}
+
 /// 折痕感知：iOS 27.1 读 reservedRegions(.division)；更低系统或模拟器回退。
 struct StageLayout {
     var pond: CGRect
@@ -212,7 +297,8 @@ struct StageLayout {
     /// 上下折（折痕横着）：上半屏放歌词盖板
     var horizontalFold: Bool { fold && lyrics.width >= size.width - 1 }
 
-    init(_ geo: GeometryProxy, hingeOpen: Bool = false, hingeDegrees: Double? = nil) {
+    /// pondLeft：左右半折叠时鱼池放左边、右半屏（含折痕）给听歌页
+    init(_ geo: GeometryProxy, hingeOpen: Bool = false, hingeDegrees: Double? = nil, pondLeft: Bool = false) {
         let b = CGRect(origin: .zero, size: geo.size)
         size = geo.size
         // 完全展开（铰链 ≥ 160°）算平放：用原来的下拉盖板，不进半折叠布局
@@ -221,9 +307,15 @@ struct StageLayout {
             lyrics = CGRect(x: 0, y: 0, width: b.width, height: hinge.minY)
             pond = CGRect(x: 0, y: hinge.maxY, width: b.width, height: b.height - hinge.maxY)
             fold = true
-        } else if !flat, let hinge = Self.hinge(geo) {
-            lyrics = CGRect(x: 0, y: 0, width: hinge.minX, height: b.height)
-            pond = CGRect(x: hinge.maxX, y: 0, width: b.width - hinge.maxX, height: b.height)
+        } else if !flat, let hinge = Self.hinge(geo) ?? Self.debugVerticalHinge(b) {
+            if pondLeft {
+                // 和竖屏半折叠一样：折痕那一条留黑，左鱼池、右听歌页各停在折痕边沿
+                pond = CGRect(x: 0, y: 0, width: hinge.minX, height: b.height)
+                lyrics = CGRect(x: hinge.maxX, y: 0, width: b.width - hinge.maxX, height: b.height)
+            } else {
+                lyrics = CGRect(x: 0, y: 0, width: hinge.minX, height: b.height)
+                pond = CGRect(x: hinge.maxX, y: 0, width: b.width - hinge.maxX, height: b.height)
+            }
             fold = true
         } else if ProcessInfo.processInfo.environment["POND_FOLD"] == "1" {
             let mid = b.height * 0.5
@@ -261,6 +353,10 @@ struct StageLayout {
                 .map(\.frame).first
         }
         return nil
+    }
+
+    static func debugVerticalHinge(_ b: CGRect) -> CGRect? {
+        ProcessInfo.processInfo.environment["POND_FOLD"] == "v" ? CGRect(x: b.midX - 8, y: 0, width: 16, height: b.height) : nil
     }
 
     static func hinge(_ geo: GeometryProxy) -> CGRect? {

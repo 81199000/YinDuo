@@ -26,6 +26,16 @@ final class EffectPlayer {
         /// play() 时要从 0 渐入多少秒（装歌时还没开放，坡先不起，免得没出声就走完了）。
         var pendingFadeIn: Double = 0
         var later: DispatchWorkItem?
+        /// 边下边播：文件还在写，按已写好的部分分段排（见 topUp）
+        var stream: StreamingAudio?
+        /// 下一段从哪一帧排起
+        var nextFrame: AVAudioFramePosition = 0
+        /// 已排、还没放完的段数
+        var queued = 0
+        /// 数据没跟上：节点暂停等下载
+        var stalled = false
+        /// 卡住那一刻的位置（节点暂停后拿不到 playerTime，进度停在这）
+        var stallTime: Double = 0
         var unit: CrossfadeFaderUnit? { CrossfadeFaderNode.unit(fader) }
         var busy: Bool { file != nil }
     }
@@ -46,6 +56,8 @@ final class EffectPlayer {
     var duration: Double { active.duration }
     /// 播完一首（自然结束）时回调。
     var onFinish: (() -> Void)?
+    /// 边下边播的下载失败了（数据断在半路）：交给 SongPlayer 重新取这首，接着当前位置放。
+    var onStreamFailed: (() -> Void)?
     /// 输出电平（0…1 粗略 RMS），给鱼池水面用。
     nonisolated(unsafe) private(set) var rms: Float = 0
 
@@ -86,12 +98,15 @@ final class EffectPlayer {
 
     /// 装一首歌。fade > 0：正在出声的旧歌在 fade 秒内渐出（接着它现在的增益往下走），新歌在 play() 时从 0 渐入 fade 秒；
     /// fade = 0 = 跟以前一样硬切。
-    func load(_ url: URL, fade: Double = 0) throws {
+    func load(_ url: URL, fade: Double = 0, stream: StreamingAudio? = nil) throws {
         let f: AVAudioFile
         do { f = try AVAudioFile(forReading: url) } catch { stopAll(); throw error }
         // 还在出声的槽：要渐就渐出（已经在渐出的接着它自己的坡走，不重起）；不出声的直接停。
         // 不渐（关）= 跟以前一样全停硬切。
         var anyAudible = false
+        StreamingAudio.note("切歌 fade \(String(format: "%.2f", fade)) 槽：" + decks.map { d in
+            d.busy ? "[\(d === active ? "当前" : "旧")\(d.node.isPlaying ? "在响" : "停")\(d.stalled ? "卡" : "")\(d.retiring ? "渐出" : "")\(d.stream != nil ? "流" : "")]" : "[空]"
+        }.joined())
         for d in decks where d.busy {
             if fade > 0 && d.node.isPlaying {
                 anyAudible = true
@@ -103,6 +118,7 @@ final class EffectPlayer {
         if !anyAudible { flushEffects() }
         let d = freeDeck()
         d.file = f
+        d.stream = stream
         d.duration = Double(f.length) / f.processingFormat.sampleRate
         d.startFrame = 0
         d.retiring = false
@@ -127,14 +143,23 @@ final class EffectPlayer {
             d.unit?.ramp(to: 1, seconds: CrossfadeChoice.shortSeconds)
         }
         d.retiring = false
-        d.node.play()
+        if !d.stalled { d.node.play() }
+        pausedAt = nil
         isPlaying = true
     }
 
     func pause() {
+        // 暂停后节点不再渲染、拿不到 playerTime，会退回段首：先记下此刻位置，暂停期间就报这个
+        if active.busy, active.stalled { pausedAt = (ObjectIdentifier(active), active.token, active.stallTime) }
+        if active.busy, active.node.isPlaying { pausedAt = (ObjectIdentifier(active), active.token, position(heard: true)) }
         for d in decks where d.busy { d.node.pause() }
+        // 引擎也停：只停节点时引擎还在往外送静音，系统按「还在出声」判断，控制中心按钮一直显示在播放
+        if engine.isRunning { engine.pause() }
         isPlaying = false
     }
+
+    /// 暂停时冻结的位置（按槽的 token 认，换歌 / 跳转后作废）
+    private var pausedAt: (deck: ObjectIdentifier, token: Int, time: Double)?
 
     func stop() { stopAll() }
 
@@ -173,6 +198,8 @@ final class EffectPlayer {
         let d = active
         guard let file = d.file else { return 0 }
         let base = Double(d.startFrame) / file.processingFormat.sampleRate
+        if !isPlaying, let p = pausedAt, p.deck == ObjectIdentifier(d), p.token == d.token, !d.node.isPlaying { return p.time }
+        if d.stalled { return max(base, d.stallTime) }
         guard let nodeTime = d.node.lastRenderTime, nodeTime.isSampleTimeValid,
               let t = d.node.playerTime(forNodeTime: nodeTime), t.sampleRate > 0 else { return base }
         let played = Double(t.sampleTime) / t.sampleRate - (heard && isPlaying ? outputDelay : 0)
@@ -232,6 +259,9 @@ final class EffectPlayer {
         d.later?.cancel(); d.later = nil
         d.node.stop()
         d.file = nil
+        d.stream = nil
+        d.queued = 0
+        d.stalled = false
         d.duration = 0
         d.retiring = false
         d.pendingFadeIn = 0
@@ -251,6 +281,13 @@ final class EffectPlayer {
 
     private func schedule(_ d: Deck) {
         guard let file = d.file else { return }
+        d.queued = 0
+        d.stalled = false
+        if let stream = d.stream, !stream.isComplete {
+            d.nextFrame = d.startFrame
+            topUp(d)
+            return
+        }
         let frames = AVAudioFrameCount(max(0, file.length - d.startFrame))
         guard frames > 0 else { return }
         let tok = d.token
@@ -263,6 +300,65 @@ final class EffectPlayer {
             }
         }
     }
+
+    /// 边下边播：按已写好的部分往前排，最多压两段（每段 ≤6 秒）；数据没到就暂停节点等，到了再接着放。
+    /// 每段新开一个 AVAudioFile：读到还没写的地方出过错的文件对象会一直坏（flac 实测），新开的不受影响。
+    private func topUp(_ d: Deck) {
+        guard let file = d.file, let stream = d.stream else { return }
+        let length = file.length, rate = file.processingFormat.sampleRate
+        let tok = d.token
+        while d.queued < 2, d.nextFrame < length {
+            let avail = stream.availableFrames(length: length, rate: rate)
+            let n = min(avail - d.nextFrame, AVAudioFramePosition(rate * 6))
+            // 没下完时攒够 1 秒再排，免得排一堆零碎小段
+            guard n > 0, n >= AVAudioFramePosition(rate) || avail >= length else { break }
+            let f = (try? AVAudioFile(forReading: file.url)) ?? file
+            let from = d.nextFrame
+            d.nextFrame += n
+            d.queued += 1
+            d.node.scheduleSegment(f, startingFrame: from, frameCount: AVAudioFrameCount(n), at: nil,
+                                   completionCallbackType: .dataPlayedBack) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, d.token == tok else { return }
+                    d.queued -= 1
+                    if d.nextFrame >= length && d.queued == 0 {
+                        guard d === self.active else { return }
+                        self.isPlaying = false
+                        self.onFinish?()
+                        return
+                    }
+                    self.topUp(d)
+                }
+            }
+        }
+        if d.queued > 0 {
+            if d.stalled {
+                d.stalled = false
+                if isPlaying && (d === active || d.retiring) { d.node.play() }
+            }
+            return
+        }
+        guard d.nextFrame < length else { return }
+        // 一段都没排上：数据没跟上。暂停节点（进度停住、歌词不跑），隔 0.3 秒再看
+        if !d.stalled {
+            if d === active { d.stallTime = position(heard: false) }
+            d.stalled = true
+            if d.node.isPlaying { d.node.pause() }
+        }
+        if stream.failed {
+            if d === active { onStreamFailed?() }
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, d.token == tok, d.stream === stream else { return }
+                self.topUp(d)
+            }
+        }
+    }
+
+    /// 正在放的这首是不是边下边播、还没下完（缓存 / 下载要等下完再存）。
+    var activeStreamPending: Bool { active.stream.map { !$0.isComplete } ?? false }
 
     // MARK: 音效
 

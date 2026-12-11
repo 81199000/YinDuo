@@ -5,27 +5,54 @@ import SwiftUI
 /// 按 song.provider 分发「取音频文件 + 封面 + 基础歌词」。
 /// 汽水仍走 QishuiSource；网易云 / QQ / 酷狗 / 波点走核心桥接 YDPlatforms（官方地址自带降档，拿不到自动跨平台）。
 /// 拿到的都是本地文件，统一交给 EffectPlayer（汽水音效 → 外放增强 → 均衡器）。
+/// 取到的音频：本地文件，或边下边播（url 是还在写的临时文件）。
+struct StreamPick { var url: URL; var stream: StreamingAudio? = nil }
+
 @MainActor
 enum PlatformSources {
     static func load(_ song: YDSong) async throws -> NowSong {
         if let now = await local(song) { return now }
         if song.provider == "qishui" { return try await QishuiSource.load(song) }
-        async let audio = YDPlatforms.shared.playableFile(song)
-        async let lyric = platformLyricBundle(for: song)
+        let lyricTask = Task { await platformLyricBundle(for: song) }
+        async let audio = StreamingAudio.$owner.withValue(StreamingAudio.owner ?? song.id) { try await audio(song) }
+        let t0 = Date()
         let cover = await platformCacheCover(song.coverURL)
-        let l = await lyric
-        return NowSong(title: song.title, artist: song.artist, coverURL: cover, audio: try await audio,
-                       lrc: l.lrc, words: l.words, translation: l.translation)
+        let tc = Date().timeIntervalSince(t0)
+        let a: StreamPick
+        do { a = try await audio } catch { lyricTask.cancel(); throw error }
+        StreamingAudio.note(String(format: "  %@ 封面 %.2fs 音频 %.2fs", song.provider, tc, Date().timeIntervalSince(t0)))
+        // 歌词不挡起播：音频好了再给歌词 0.25 秒，没到就先放、到了补上
+        let l = await NowSong.lyricSoon(lyricTask)
+        return NowSong(title: song.title, artist: song.artist, coverURL: cover, audio: a.url,
+                       lrc: l?.lrc ?? "", words: l?.words ?? "", translation: l?.translation ?? "",
+                       stream: a.stream, lyricLater: l == nil ? lyricTask : nil)
+    }
+
+    /// 网易云 / QQ / 酷狗 / 波点取音频：边下边播（够 3 秒就返回）；不行退回整首下载。
+    static func audio(_ song: YDSong) async throws -> StreamPick {
+        if StreamPlay.enabled {
+            do {
+                let s = try await StreamingAudio.open(song: song, variant: "auto",
+                                                      resolve: { try await YDPlatforms.shared.streamSource(song) })
+                return .init(url: s.url, stream: s)
+            } catch let local as StreamLocalFile {
+                return .init(url: local.url)
+            } catch is CancellationError { throw CancellationError() }
+            catch YDError.previewOnly { throw YDError.previewOnly }
+            catch { StreamingAudio.note("\(song.provider) \(song.title) 退回整首：\(error)") }
+        }
+        return .init(url: try await YDPlatforms.shared.playableFile(song))
     }
 
     /// 已下载的歌：直接用本地文件（最高优先，断网也能放）；歌词 / 封面最多等 2 秒，取不到不挡播放。
     static func local(_ song: YDSong) async -> NowSong? {
         guard let file = await YDDownload.shared.localFile(song) else { return nil }
-        async let lyric = localBounded(PlatformLyricText.empty) { await platformLyricBundle(for: song, deadline: 2) }
+        let lyricTask = Task { await platformLyricBundle(for: song, deadline: 8) }
         let cover = await localBounded(nil) { await platformCacheCover(song.coverURL) }
-        let l = await lyric
+        let l = await NowSong.lyricSoon(lyricTask)
         return NowSong(title: song.title, artist: song.artist, coverURL: cover, audio: file,
-                       lrc: l.lrc, words: l.words, translation: l.translation)
+                       lrc: l?.lrc ?? "", words: l?.words ?? "", translation: l?.translation ?? "",
+                       lyricLater: l == nil ? lyricTask : nil)
     }
 
     /// 本地播放用：网络附带项限时，弱网 / 断网不卡住起播。
@@ -63,7 +90,7 @@ enum PlatformSources {
         guard let url else { return nil }
         let dest = FileManager.default.temporaryDirectory.appendingPathComponent("cover-\(abs(url.absoluteString.hashValue)).jpg")
         if FileManager.default.fileExists(atPath: dest.path) { return dest }
-        guard let (data, _) = try? await URLSession.shared.data(from: url) else { return nil }
+        guard let (data, _) = try? await URLSession.shared.data(from: CoverHD.url(url)) else { return nil }
         try? data.write(to: dest)
         return dest
     }

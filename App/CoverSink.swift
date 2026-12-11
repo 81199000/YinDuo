@@ -23,6 +23,8 @@ final class CoverSink: ObservableObject {
     @Published var albumRequest = 0
     /// 当前落点（池子坐标），点水命中判断用
     @Published private(set) var rect: CGRect = .zero
+    /// 水底封面现在是否露出来（操作介绍只在露出来时圈它）
+    @Published private(set) var shown = false
     private weak var controller: PondController?
 
     /// 展开（非半折叠）时点了水底封面：把 CD 架从水里捞上来选歌（计数变一次捞一次）
@@ -62,6 +64,7 @@ final class CoverSink: ObservableObject {
 
     private func push(_ t: Target, to controller: PondController) {
         rect = t.rect
+        shown = t.shown && t.url != nil
         controller.setCover(t.url, rect: t.rect, cornerRadius: Self.radius(t.rect.width), shown: t.shown,
                             caption: t.caption?.image, captionKey: t.caption?.key ?? "",
                             captionRect: t.captionRect, captionShown: t.captionShown)
@@ -72,7 +75,7 @@ final class CoverSink: ObservableObject {
         if url.isFileURL { return url }
         let dest = FileManager.default.temporaryDirectory.appendingPathComponent("cover-\(abs(url.absoluteString.hashValue)).jpg")
         if FileManager.default.fileExists(atPath: dest.path) { return dest }
-        guard let (data, _) = try? await URLSession.shared.data(from: url) else { return nil }
+        guard let (data, _) = try? await URLSession.shared.data(from: CoverHD.url(url)) else { return nil }
         try? data.write(to: dest)
         return dest
     }
@@ -243,6 +246,8 @@ struct CoverSinkDriver: View {
     let controller: PondController
     let size: CGSize
     let pond: CGRect
+    /// 纯鱼池：水底不放封面和歌名（左右半折叠听歌时，专辑在右屏）
+    var bare = false
     let camera: CGRect?
     let fold: Bool
     let lidOpen: Bool
@@ -337,12 +342,14 @@ struct CoverSinkDriver: View {
     }
 
     private var target: CoverSink.Target {
-        let geo = LidGeometry(size: size, state: LidState(open: true), topInset: 0, camera: camera,
+        if bare { return CoverSink.Target(url: nil, rect: .zero, shown: false, caption: nil, captionRect: .zero, captionShown: false) }
+        let geo = LidGeometry(size: size, state: LidState(open: true), topInset: LidGeometry.systemTop, camera: camera,
                               screenRadius: LidGeometry.systemCorner)
-        let closed = LidGeometry(size: size, state: LidState(open: false), topInset: 0, camera: camera,
+        let closed = LidGeometry(size: size, state: LidState(open: false), topInset: LidGeometry.systemTop, camera: camera,
                                  screenRadius: LidGeometry.systemCorner)
         let corner = LidGeometry.systemCorner
-        let dockTop = size.height - max(6, corner - 41) - 82
+        // 直板机竖屏胶囊上移 18（同 MusicDock.liftUp）
+        let dockTop = size.height - max(6, corner - 41) - 82 - (DeviceForm.candybar && size.height > size.width ? 18 : 0)
         let a = align
         let cw = CoverResidentLayout.captionWidth(screenW: size.width)
         let pick: (id: String, url: URL, title: String, artist: String)? = nil
@@ -357,7 +364,12 @@ struct CoverSinkDriver: View {
             : CoverResidentLayout.make(hasSong: hasSong, enabled: enabled,
                                        fold: fold, lidOpen: lidOpen, screenW: size.width, detailSide: geo.detailH,
                                        peekBottom: closed.peekH, openBottom: geo.openH, dockTop: dockTop,
-                                       captionH: cap?.size.height ?? 0, align: a)
+                                       captionH: cap?.size.height ?? 0, align: a,
+                                       // Duo 内屏近方形：横屏水底专辑跟竖屏同一套摆法（左上、歌名在下）；外屏 / 直板机窄横屏才走横屏排法
+                                       landscape: size.width > size.height
+                                           && !(DeviceForm.foldable && size.width / max(1, size.height) < 1.45),
+                                       sideInset: LidGeometry.systemSides.left,
+                                       bigScreen: UIDevice.current.userInterfaceIdiom == .pad)
         var capRect = l.caption
         if let cap { capRect.size = cap.size }
         let boxURL: URL? = nil

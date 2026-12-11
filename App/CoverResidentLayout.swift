@@ -36,8 +36,29 @@ struct CoverResidentLayout: Equatable {
     /// - captionH: 歌名字图高度（0 = 没字）
     static func make(hasSong: Bool, enabled: Bool, fold: Bool, lidOpen: Bool, screenW: CGFloat,
                      detailSide: CGFloat, peekBottom: CGFloat, openBottom: CGFloat, dockTop: CGFloat,
-                     captionH: CGFloat, align: Align) -> CoverResidentLayout {
+                     captionH: CGFloat, align: Align, landscape: Bool = false, sideInset: CGFloat = 0,
+                     bigScreen: Bool = false) -> CoverResidentLayout {
         let top = (lidOpen ? openBottom : peekBottom) + gap
+        if landscape && bigScreen {
+            // iPad 横屏：池子很大，封面放左上（盖板下沿往下），别沉在胶囊背后——点胶囊会点穿到封面
+            let side = max(minSide, min(320, (dockTop - gap - top) * 0.55))
+            let cover = CGRect(x: max(padX, sideInset + 12) + 12, y: top + 12, width: side, height: side)
+            let cx = cover.maxX + captionGap * 1.5
+            let caption = CGRect(x: cx, y: cover.maxY - captionH, width: max(80, screenW - cx - padX), height: captionH)
+            let shown = enabled && hasSong && !fold
+            return CoverResidentLayout(cover: cover, caption: caption, shown: shown,
+                                       captionShown: shown && !lidOpen && captionH > 0)
+        }
+        if landscape {
+            // 横屏：封面放大到下沿贴近胶囊，歌名挂在封面右边、跟封面底对齐
+            let side = max(minSide, min(dockTop - gap - top, 320))
+            let cover = CGRect(x: max(padX, sideInset + 12), y: dockTop - gap - side, width: side, height: side)
+            let cx = cover.maxX + captionGap * 1.5
+            let caption = CGRect(x: cx, y: cover.maxY - captionH, width: max(80, screenW - cx - padX), height: captionH)
+            let shown = enabled && hasSong && !fold
+            return CoverResidentLayout(cover: cover, caption: caption, shown: shown,
+                                       captionShown: shown && !lidOpen && captionH > 0)
+        }
         let capBlock = !lidOpen && captionH > 0 ? captionGap + captionH : 0
         let room = dockTop - gap - top - capBlock
         var side = min(maxSide, detailSide * enlarge, screenW - padX * 2)

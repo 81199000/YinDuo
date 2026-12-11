@@ -198,6 +198,15 @@ public final class YDAggToday: ObservableObject {
         return YDAggCore.shared.songs(tracks)
     }
 
+    /// 收藏 / 取消收藏这张歌单（各家走自己的收藏接口）。
+    public func subscribe(_ list: YDAggList, _ on: Bool) async throws {
+        guard let provider = MusicProvider(rawValue: list.platform) else { throw YDPlatformError.unsupported }
+        prepareSession(provider)
+        try await MusicProviderContext.scope(provider) {
+            try await NeteaseAPI.subscribePlaylist(id: list.playlistID, subscribe: on)
+        }
+    }
+
     // MARK: 拼页面数据
 
     private func rebuild() {

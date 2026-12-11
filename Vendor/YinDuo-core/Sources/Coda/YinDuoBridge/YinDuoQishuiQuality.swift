@@ -115,7 +115,7 @@ extension YDQishui {
         return fx
     }
 
-    private func gearEntries(trackID: String) async throws -> [(gear: YDGear, url: URL, auth: String)] {
+    func gearEntries(trackID: String) async throws -> [(gear: YDGear, url: URL, auth: String)] {
         let player = try await trackPlayer(trackID: trackID)
         var model: Any? = player["video_model"]
         for _ in 0..<3 { if let t = model as? String { model = try? JSONSerialization.jsonObject(with: Data(t.utf8), options: .fragmentsAllowed) } }

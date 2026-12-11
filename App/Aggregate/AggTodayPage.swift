@@ -30,6 +30,11 @@ struct AggTodayPage: View {
                         VStack(alignment: .leading, spacing: 0) {
                             if core.platforms.isEmpty {
                                 AggLoginHint { panelTab = .mine }
+                            } else if scope.isEmpty && columns >= 2 {
+                                // 内屏：各模块收成同高卡片，点开整宽展开
+                                tiles
+                                offPlatforms
+                                exploreEntries
                             } else if scope.isEmpty {
                                 // 聚合 Tab：融合日推 → 为你推荐歌单 → 模式探索 → 热歌合榜 + 新歌热播 → 底部小入口
                                 PanelColumns {
@@ -70,6 +75,65 @@ struct AggTodayPage: View {
         .onChange(of: core.platforms) { _, ps in
             if let d = detail, !ps.contains(d.platform) { detail = nil }
             if !scope.isEmpty, !ps.contains(scope) { scope = "" }
+        }
+    }
+
+    @ObservedObject private var explore = YDAggExplore.shared
+    @ObservedObject private var modes = YDListeningModes.shared
+    @ObservedObject private var qishui = YDQishui.shared
+
+    private var tileModules: [AggTodayModule] {
+        AggTodayModule.allCases.filter { m in
+            switch m {
+            case .listening: qishui.isLoggedIn && core.isActive("qishui")
+            case .playlists: !today.fusionPlaylists.isEmpty
+            case .modes: !today.fusionModes(styles.qishui).isEmpty
+            case .songs: !today.fusionSongs.isEmpty
+            default: true
+            }
+        }
+    }
+
+    private var tiles: some View {
+        AggTodayTiles(modules: tileModules, subtitle: tileSubtitle, covers: tileCovers) { m in
+            switch m {
+            case .daily:
+                AggTodayFusion(player: player, songs: today.mergedDaily, blocks: today.blocks, played: played).padding(.top, 8)
+            case .listening: listening
+            case .playlists: AggFusionPlaylists(lists: today.fusionPlaylists, open: { detail = $0 })
+            case .modes: AggModeGrid(cards: today.fusionModes(styles.qishui), open: { detail = $0 })
+            case .hot: AggHotCard(player: player, played: played).padding(.top, 8)
+            case .charts: AggFusionCharts(open: { detail = $0 })
+            case .songs: AggFusionSongs(player: player, songs: today.fusionSongs, played: played)
+            }
+        }
+        // 收起时模块视图不在，数据得在这里先拉
+        .task { await explore.loadHot(); await explore.loadCharts(); await modes.load() }
+    }
+
+    private func tileSubtitle(_ m: AggTodayModule) -> String {
+        switch m {
+        case .daily:
+            let lit = today.blocks.filter { !$0.daily.isEmpty }.count
+            return today.mergedDaily.isEmpty ? "各家每日推荐交错合并" : "\(lit) 家合并 · \(today.mergedDaily.count) 首"
+        case .listening: return modes.modes.isEmpty ? "汽水按情绪连续推歌" : "\(modes.modes.count) 种 · 汽水连续推歌"
+        case .playlists: return "\(today.fusionPlaylists.count) 个歌单 · 各家混排"
+        case .modes: return "\(today.fusionModes(styles.qishui).count) 个电台 · 点开即听"
+        case .hot: return explore.hot.isEmpty ? "各家热歌榜合并去重" : "去重后 \(explore.hot.count) 首"
+        case .charts: return "\(explore.charts.values.reduce(0) { $0 + $1.count }) 张榜 · 前 3 首速览"
+        case .songs: return "\(today.fusionSongs.count) 首 · 各家新歌热播"
+        }
+    }
+
+    private func tileCovers(_ m: AggTodayModule) -> [URL] {
+        return switch m {
+        case .daily: today.mergedDaily.compactMap(\.coverURL)
+        case .listening: [URL]()
+        case .playlists: today.fusionPlaylists.compactMap(\.coverURL)
+        case .modes: today.fusionModes(styles.qishui).compactMap(\.list.coverURL)
+        case .hot: explore.hot.compactMap(\.song.coverURL)
+        case .charts: explore.charts.values.flatMap { $0 }.compactMap(\.coverURL)
+        case .songs: today.fusionSongs.compactMap(\.coverURL)
         }
     }
 

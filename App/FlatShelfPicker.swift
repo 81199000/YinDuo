@@ -22,18 +22,40 @@ struct FlatShelfPicker: View {
     /// 半折叠那套排版就把整块面板都给专辑用（专辑变大），显示 / 手势代码一行不改
     private var foldH: CGFloat { panelH + LidGeometry.foldStripH }
 
+    /// 直板机：从下半屏弹出
+    /// 鱼池专辑架一律从下半屏弹出、不带底板（直板机和 Duo 一样）
+    private var mirror: Bool { true }
+    /// 直板机专辑架：紧贴专辑——上沿留一点，下面放歌名歌手 + 让出底栏
+    private var shelfSide: CGFloat { max(60, min(foldH * 0.56, size.width * 0.33)) }
+    /// 盖板里专辑上沿（盖板自己的坐标）
+    private var albumTopInLid: CGFloat { max(shelfSide / 2 + 8, foldH * 0.46) - shelfSide / 2 }
+    /// 原半屏高度不动，只把专辑上方那块空白裁掉一半
+    private var cropTop: CGFloat { mirror ? max(0, albumTopInLid / 2) : 0 }
+    private var shownH: CGFloat { panelH - cropTop }
+    /// 整块往上抬：专辑下面挂的歌名歌手要落在底栏上沿之上（Duo 内外屏原来被底栏压住）
+    private var lift: CGFloat {
+        guard mirror else { return 0 }
+        let dockTop = size.height - max(6, LidGeometry.systemCorner - 41) - 82
+        let albumBottom = size.height - shownH + albumTopInLid - cropTop + shelfSide
+        return max(0, albumBottom + 6 + 52 + 8 - dockTop)
+    }
+    /// 黑胶伸出 1/3 + 放大余量
+    private var vinylRoom: CGFloat { mirror ? shelfSide * 0.7 : 0 }
+
     var body: some View {
         ZStack(alignment: .top) {
             // 下半屏空白处：点一下 = 不选了，沉回去
-            Color.black.opacity(0.35 * rise)
+            Color.black.opacity((mirror ? 0 : 0.35) * rise)
                 .contentShape(Rectangle())
                 .onTapGesture { flowMode.exitBrowse() }
             LyricLid(player: player, state: $lid, size: size, font: font, templateID: templateID,
                      topInset: LidGeometry.systemTop, lyricW: lyricW, camera: camera,
                      foldH: foldH, forceFlow: true)
                 .frame(width: size.width, height: size.height, alignment: .top)
-                .clipShape(Rectangle().size(width: size.width, height: panelH))
-                .offset(y: -(1 - rise) * panelH * 0.6)
+                // 遮罩往上多放一截，留给盒子顶上伸出来的黑胶（不然被裁平）
+                // 矩形裁切走 clipShape（只设裁切框），原来 .mask 每帧整屏离屏合成一遍，调出专辑时 GPU 大头
+                .clipShape(ShelfBand(top: mirror ? max(0, cropTop - vinylRoom) : 0, height: mirror ? shownH + vinylRoom : panelH))
+                .offset(y: mirror ? size.height - shownH - cropTop - lift + (1 - rise) * shownH * 0.6 : -(1 - rise) * panelH * 0.6)
                 .opacity(Double(rise))
         }
         .frame(width: size.width, height: size.height)
@@ -50,4 +72,12 @@ struct FlatShelfPicker: View {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.42) { shown = false }
         }
     }
+}
+
+
+/// 专辑架露出的那条横带（盖板坐标）
+private struct ShelfBand: Shape {
+    var top: CGFloat
+    var height: CGFloat
+    func path(in rect: CGRect) -> Path { Path(CGRect(x: rect.minX, y: rect.minY + top, width: rect.width, height: height)) }
 }

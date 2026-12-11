@@ -31,6 +31,14 @@ public final class PondController {
         scene.setTheme(sleepLevel > 0 ? Self.sleepLook(tinted, sleepLevel) : tinted)
     }
 
+    /// 直接换成一份现成的主题（用户自选照片做池底：目录外的主题，id 每换一张图都不同，渲染器才会重新读图）。
+    public func setTheme(_ t: PondTheme) {
+        themeID = t.id
+        baseTheme = t
+        let tinted = t.moodTinted(mood.shown, mood.level)
+        scene.setTheme(sleepLevel > 0 ? Self.sleepLook(tinted, sleepLevel) : tinted)
+    }
+
     // MARK: 睡眠模式
 
     /// 睡眠程度目标：0 正常 … 1 睡眠（池底压黑、琥珀暖光、鱼慢游、涟漪变弱）。
@@ -129,8 +137,14 @@ public final class PondController {
     var isBusy: Bool {
         !scene.glyphs.isEmpty || !scene.particles.isEmpty || cover.animating || reflection.animating
     }
+    /// 水花 / 封面沉浮这类快动作才要 60 帧；只有歌词字慢慢沉（播放时几乎一直有）40 帧就够顺
+    var isLively: Bool {
+        !scene.particles.isEmpty || cover.animating || reflection.animating
+    }
     /// App 进后台：鱼池不画、不收落字（回前台不会一下子补落满屏的字）
     public var suspended = false
+    /// 外部再压一档帧率上限（0 = 不压）：鱼池只当背景时（左右半折叠听歌）锁 30
+    public var fpsLimit = 0
 
     /// 池子里的事件（字入水 / 点水 / 划水 / 鱼吃字），给音效用。主线程同步回调，别做重活。
     public var onEvent: ((PondEvent) -> Void)? {
@@ -330,6 +344,8 @@ public final class PondMTKView: MTKView, MTKViewDelegate {
     init(controller: PondController) {
         self.controller = controller
         let r = PondRenderer(colorFormat: .bgra8Unorm)
+        // 水下那层（池底 + 鱼）隔着水面折射本来就是软的：按 3/4 分辨率画，像素少 44%
+        r?.underScale = 0.75
         r?.coverAnimator = controller.cover
         r?.reflection = controller.reflection
         renderer = r
@@ -354,6 +370,7 @@ public final class PondMTKView: MTKView, MTKViewDelegate {
 
     private var maxFPS = 60
     private var idleSince: CFTimeInterval = 0
+    private var glyphSince: CFTimeInterval = 0
     /// 有新动画要开始（封面沉下）：立刻回到满帧
     func wake() { idleSince = CACurrentMediaTime() }
 
@@ -406,9 +423,13 @@ public final class PondMTKView: MTKView, MTKViewDelegate {
     /// 有字或水花时 60 帧；没有后 1 秒降到 30 帧（鱼慢游、音乐涟漪 30 帧足够）。
     /// 睡眠时锁 sleepFPS（15），不受「有字 60 帧」影响。
     private func adaptFrameRate(now: CFTimeInterval) {
-        if controller.isBusy { idleSince = now }
-        let want = controller.sleepTarget > 0 ? min(controller.sleepFPS, maxFPS)
-            : now - idleSince > 1 ? min(30, maxFPS) : maxFPS
+        if controller.isLively { idleSince = now }
+        if controller.isBusy { glyphSince = now }
+        let cap = controller.fpsLimit > 0 ? min(controller.fpsLimit, maxFPS) : maxFPS
+        let want = controller.sleepTarget > 0 ? min(controller.sleepFPS, cap)
+            : now - idleSince <= 1 ? cap                       // 手摸 / 水花：满帧
+            : now - glyphSince <= 1 ? min(40, cap)             // 只有字在沉：40
+            : min(30, cap)
         if preferredFramesPerSecond != want { preferredFramesPerSecond = want }
         controller.statTarget = want
     }
@@ -470,6 +491,7 @@ public final class PondMTKView: MTKView, MTKViewDelegate {
 
     public override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         for t in touches { controller.scene.drag(at: t.location(in: self)) }
+        idleSince = CACurrentMediaTime()
         if let (p0, _) = tapStart, let p = touches.first?.location(in: self), hypot(p.x - p0.x, p.y - p0.y) > 12 { tapStart = nil }
     }
 

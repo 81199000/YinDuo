@@ -107,13 +107,6 @@ struct AggDownloadSelect: View {
                 Button("取消") { done(0) }.foregroundStyle(.white.opacity(0.7))
             }
             .font(.system(size: 14, weight: .semibold)).foregroundStyle(.cyan).buttonStyle(.plain)
-            HStack(spacing: 8) {
-                Text("音质上限").font(.system(size: 13)).foregroundStyle(.white.opacity(0.6))
-                Picker("音质上限", selection: $quality) {
-                    ForEach(YDDownload.qualities, id: \.self) { Text(YDDownload.qualityName($0)).tag($0) }
-                }
-                .pickerStyle(.segmented)
-            }
             Button {
                 let go = chosen
                 Task {
@@ -154,19 +147,10 @@ struct AggDownloadsPage: View {
     @ObservedObject var player: SongPlayer
     let played: () -> Void
     @ObservedObject private var dl = YDDownload.shared
-    @AppStorage(YDDownload.qualityKey) private var quality = "lossless"
     @State private var confirmClear = false
 
     var body: some View {
         LazyVStack(alignment: .leading, spacing: 0) {
-            SectionHeader(title: "默认下载音质")
-            Picker("默认下载音质", selection: $quality) {
-                ForEach(YDDownload.qualities, id: \.self) { Text(YDDownload.qualityName($0)).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            Text("只下官方接口给的普通文件（mp3 / flac / m4a）；某平台给的是加密格式就自动换一家，都没有则标「无可用源」。")
-                .font(.system(size: 12)).foregroundStyle(.white.opacity(0.5)).padding(.top, 6)
-
             let tasks = dl.tasks
             SectionHeader(title: "进行中 \(tasks.count)", action: tasks.isEmpty ? nil : (tasks.contains { !$0.paused } ? "全部暂停" : "全部继续")) {
                 Task { if tasks.contains(where: { !$0.paused }) { await dl.pauseAll() } else { await dl.resumeAll() } }

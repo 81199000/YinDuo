@@ -5,14 +5,8 @@ import SwiftUI
 
 extension View {
     /// iOS 26+ 用系统液态玻璃，旧系统退回毛玻璃。
-    @ViewBuilder
     func liquidGlass<S: Shape>(_ shape: S, interactive: Bool = false, tint: Color? = nil) -> some View {
-        if #available(iOS 26.0, *) {
-            let g: Glass = interactive ? .regular.interactive() : .regular
-            self.glassEffect(tint.map { g.tint($0) } ?? g, in: shape)
-        } else {
-            self.background(.ultraThinMaterial, in: shape)
-        }
+        modifier(LiquidGlassMod(shape: shape, interactive: interactive, tint: tint))
     }
 
     /// 底栏玻璃：**尺寸固定**（= 能到的最高高度），只让 mask 跟着当前高度走。
@@ -80,7 +74,8 @@ struct MusicDock: View {
     @State private var albumOpen = ProcessInfo.processInfo.environment["YD_ALBUM"] == "1"
     /// 手指拖动量（向下为正）。
     @State private var drag: CGFloat = 0
-    @State private var showComments = false
+    /// 评论页：点胶囊里的评论 → 胶囊直接拉高成面板，面板里推进评论页（顶上平台 TAB）
+    @State private var commentsPage = false
     @State private var showFX = ProcessInfo.processInfo.environment["YD_FX"] == "1"
     /// 点黑胶：封面沉入水底（默认）/ 弹出专辑卡（旧版）。长按黑胶、点水底封面都能打开专辑卡
     @ObservedObject private var sink = CoverSink.shared
@@ -94,6 +89,8 @@ struct MusicDock: View {
     @State private var queueEditing = false
     /// 展开后在列表上一滑就自动撑高的那一档（比展开再高一点，浏览更宽）。
     @State private var lifted = false
+    /// 超宽屏左边卡片胶囊的拉开进度（0 = 胶囊，1 = 拉宽拉高铺全部卡片）
+    @State private var todayP: CGFloat = 0
 
     /// 当前屏幕圆角（内外屏不同，实时读）。
     @State private var screenRadius: CGFloat = 55
@@ -102,7 +99,15 @@ struct MusicDock: View {
     private let albumCardH: CGFloat = 196
     /// 四周等距内缩 = 屏幕圆角 − 胶囊半径：胶囊两端的半圆正好跟屏幕圆角同心。
     private var inset: CGFloat { max(6, screenRadius - collapsedH / 2) }
-    private var cornerR: CGFloat { screenRadius - inset }
+    /// 超宽屏（iPad 屏幕圆角小）两件都用两端整半圆的原胶囊，不跟屏幕圆角变方。
+    private var cornerR: CGFloat { wide ? collapsedH / 2 : screenRadius - inset }
+    /// 直板机：胶囊整体往上挪，离开底部横条（主屏幕指示条）那一带，滚轮左右滑不再误触回桌面
+    /// 直板机竖屏胶囊上移一截；横屏回到原位
+    /// iPad 横竖屏都抬：屏幕大、底部横条一直在，胶囊贴底老碰到退出横条
+    private var liftUp: CGFloat {
+        if UIDevice.current.userInterfaceIdiom == .pad { return 22 }
+        return DeviceForm.candybar && size.height > size.width ? 18 : 0
+    }
     /// 摆法：外屏（窄，一列）/ 内屏（竖屏、横屏同一套：底部上拉，内容两列）。
     private var pose: PanelPose { PanelPose(size: size, area: area) }
     private var expandedH: CGFloat { min(area.height - 40, max(440, size.height * 0.68)) }
@@ -114,25 +119,43 @@ struct MusicDock: View {
         case .inner: min(area.height - 10, max(expandedH + 40, size.height * 0.85))
         }
     }
-    private var dockW: CGFloat { size.width - inset * 2 }
+    private var fullW: CGFloat { size.width - inset * 2 }
+    /// 超宽屏（iPad / 直板机横屏）：拆成两件——左边今天卡片翻页条，右边播放胶囊。展开面板按进度拉回全宽。
+    private var wide: Bool { WideDock.isWide(size) }
+    /// 拆开那两件：右边播放胶囊贴右，左边卡片条。拉开时卡片条不拆掉（拉手在它上面，拆了手势就断），
+    /// 只跟着拉开进度淡出，右边胶囊往左长过来盖住它。
+    private var split: Bool { wide }
+    private var pagerShown: Bool { wide && !expanded && !albumOpen }
+    private var dockW: CGFloat {
+        guard wide else { return fullW }
+        let p = max(progress, albumProgress)
+        let narrowW = WideDock.capsuleW(fullW)
+        return narrowW + (fullW - narrowW) * p
+    }
     /// 玻璃固定尺寸要用到的最高点（拖过头那 30pt 也要盖住）。
     private var maxReachH: CGFloat { max(liftedH, expandedH + 30) }
-    private var restH: CGFloat { lifted ? liftedH : expanded ? expandedH : albumOpen ? collapsedH + albumCardH : collapsedH }
+    // 展开一律直接到最高那档（各屏都不再先停半高）
+    private var restH: CGFloat { lifted || expanded ? liftedH : albumOpen ? collapsedH + albumCardH : collapsedH }
     private var height: CGFloat { min(maxReachH, max(collapsedH - 10, restH - drag)) }
     /// 0 = 胶囊，1 = 全展开
     private var progress: CGFloat { max(0, min(1, (height - collapsedH) / (expandedH - collapsedH))) }
     private var albumProgress: CGFloat { albumOpen && !expanded ? max(0, min(1, (height - collapsedH) / albumCardH)) : 0 }
     private var open: Bool { expanded || albumOpen }
     /// 玻璃最大高度（= height 的上限）：拖动期间玻璃按这个固定尺寸画，只换 mask。
-    private var glassMaxH: CGFloat { maxReachH }
+    /// 收成胶囊不动时玻璃只要胶囊那么高：玻璃每帧都要采样身后的画面，原来按「能到的最高」铺了大半屏，
+    /// 下面歌词每动一帧就整块重采样（实测占 GPU 约 2/3）。一拖动 / 展开就切回最高，拖动中尺寸照旧不变。
+    /// 展开停稳后同理：只要当前那一档高度。
+    private var glassMaxH: CGFloat { drag == 0 ? restH : maxReachH }
 
     var body: some View {
         let shape = DockShape(radius: cornerR)
         ZStack(alignment: .bottom) {
-            Color.black.opacity(0.22 * max(progress, albumProgress * 0.5))
+            Color.black.opacity(0.22 * max(progress, albumProgress * 0.5, todayP))
                 .ignoresSafeArea()
-                .allowsHitTesting(open)
-                .onTapGesture { collapse() }
+                .allowsHitTesting(open || todayP > 0)
+                .onTapGesture {
+                    if todayP > 0 { withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) { todayP = 0 } } else { collapse() }
+                }
             VStack(spacing: 0) {
                 if expanded || (!albumOpen && progress > 0.02) {
                     panelPages
@@ -141,17 +164,17 @@ struct MusicDock: View {
                         .allowsHitTesting(expanded)
                         .background(gestureProbe)
                 } else if albumOpen {
-                    AlbumCard(player: player, dockCornerRadius: cornerR, comments: { showComments = true })
+                    AlbumCard(player: player, dockCornerRadius: cornerR, comments: { openComments() })
                         .frame(height: albumCardH)
                         .opacity(Double(min(1, albumProgress * 1.4)))
                 }
                 NowCapsule(player: player, height: collapsedH, dockWidth: dockW,
                            onCover: { withAnimation(.easeInOut(duration: 0.5)) { listenMode.toggle() } },
                            onCoverLong: { set(album: !albumOpen) },
-                           onInfo: { open ? collapse() : set(panel: true) },
+                           onInfo: { if open { collapse() } },   // 点胶囊不再展开，只在展开时收回
                            onQuality: { showFX = true },
                            onRollerLong: { if let s = player.current { songMenu.present(s, fromDock: true) } },
-                           stretch: stretch)
+                           stretch: bodyStretch)
             }
             // 专辑卡自己为封面和上沿留等距内边距；额外的 16pt 只给全展开面板。
             .padding(.top, expanded ? 16 : 0)
@@ -164,21 +187,71 @@ struct MusicDock: View {
                                                                                   controlHeight: collapsedH - 16,
                                                                                   coverWidth: collapsedH - 16)),
                        mask: shape, height: height, maxHeight: glassMaxH)
-            .padding(.bottom, inset)
+            // 超宽屏收起时：拉手是整条上沿那一溜（大半截在胶囊外面），挂在裁剪之后才点得到；
+            // 只盖到胶囊里 8pt（= 封面上沿），点黑胶 / 播放不会点成拉手
+            .overlay(alignment: .top) { if !expanded { wideGrip } }
+            .gripZone("dock")
+            .padding(.bottom, inset + liftUp)
             .overlay(alignment: .topTrailing) { sleepMoon }
-            SongMenuOverlay(player: player, width: size.width - inset * 2, bottom: inset + collapsedH + 10)
+            .frame(maxWidth: .infinity, alignment: split ? .trailing : .center)
+            .padding(.trailing, split ? inset : 0)
+            .animation(.spring(response: 0.45, dampingFraction: 0.86), value: open)
+            // 左边卡片胶囊拉开时盖住右边，右边淡掉、不接触摸
+            .opacity(Double(1 - todayP))
+            .allowsHitTesting(todayP == 0)
+            if pagerShown {
+                TodayPager(player: player, height: collapsedH, radius: cornerR,
+                           narrowW: max(0, fullW - WideDock.capsuleW(fullW) - 14), fullW: fullW,
+                           maxOpenH: expandedH, openP: $todayP, onOpen: { set(panel: true) })
+                    .tourTarget(.pager)
+                    .gripZone("pager")
+                    .opacity(Double(max(0.02, 1 - progress * 2)))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.leading, inset)
+                    .padding(.bottom, inset + liftUp)
+                    .transition(.opacity)
+            }
+            SongMenuOverlay(player: player, width: size.width - inset * 2, bottom: inset + liftUp + collapsedH + 10)
+            OpsTourOverlay()
+        }
+        .coordinateSpace(name: OpsTourOverlay.space)
+        .onAppear { GripReveal.shared.install() }
+        .onReceive(OpsTour.shared.$replayToken.dropFirst()) { _ in
+            collapse()
+            Task {
+                try? await Task.sleep(for: .seconds(0.7))
+                OpsTour.shared.start()
+            }
+        }
+        .task {
+            // 首次进入：每秒看一次，胶囊收着、键都摆出来了再开讲；等了 25 秒键还没出来（还没放歌）也照样开讲，没有的那几步自动跳过
+            for i in 0..<60 {
+                try? await Task.sleep(for: .seconds(1))
+                if Task.isCancelled || OpsTour.shared.stop != nil { return }
+                if UserDefaults.standard.bool(forKey: OpsTour.seenKey) { return }
+                guard !expanded, todayP == 0 else { continue }
+                if OpsTour.shared.frames[.like] != nil || (i >= 25 && OpsTour.shared.frames[.grip] != nil) {
+                    try? await Task.sleep(for: .seconds(0.8))
+                    OpsTour.shared.startIfFirst(); return
+                }
+            }
         }
         .frame(width: size.width, height: size.height, alignment: .bottom)
         .foregroundStyle(.white)
         .background(ScreenCornerReader(radius: $screenRadius).allowsHitTesting(false))
+        // 面板展开（菜单盖住大半屏）：告诉外面把身后的鱼池 / 歌词降速，玻璃要采样的画面动得少就省 GPU
+        .onChange(of: expanded || lifted, initial: true) { _, open in DockPanelState.shared.open = open }
         .onChange(of: sink.albumRequest) { _, _ in set(album: true) }
         // 菜单里点了「去歌手页 / 去专辑页」：展开面板回主页（MusicPanel 切到歌手 Tab 接走路由）
         .onChange(of: songMenu.pendingRoute) { _, r in if r != nil { set(panel: true) } }
         .onChange(of: songMenu.queueOpen) { _, open in if open && !expanded { set(panel: true) } }
-        .sheet(isPresented: $showFX) { EffectsSheet(player: player) }
-        .sheet(isPresented: $showComments) {
-            if let song = player.current { CommentsSheet(song: song, total: player.info?.commentCount ?? 0) }
+        .onChange(of: songMenu.commentsOpen) { _, open in
+            guard open else { return }
+            songMenu.commentsOpen = false
+            // 再点一次评论 = 收回胶囊
+            if commentsPage && expanded { closeComments() } else { openComments() }
         }
+        .sheet(isPresented: $showFX) { EffectsSheet(player: player) }
     }
 
     /// 胶囊右上方的小月亮：点了进睡眠模式。只在胶囊收起、且处在夜晚时段 [开始时间, 次日 05:00) 时出现；
@@ -208,26 +281,48 @@ struct MusicDock: View {
 
     /// 胶囊上沿的横条：拖它拉高 / 压回。展开后整行（含横条）由 `gestureProbe` 接管拖动，这里只留点按。
     private var handle: some View {
-        Capsule().fill(.white.opacity(0.8))
-            .frame(width: 36, height: 4)
+        // 超宽屏收起时整条上沿都能拉（跟左边卡片胶囊一样），不用瞄那一小截横条
+        GlassGrip(width: 44)
             .frame(width: 120, height: 14)
+            // 拉起来后拉条直接不显示（仍可点 / 拖收回）
+            .opacity(0)
+            .allowsHitTesting(expanded)
             .contentShape(Rectangle())
             .gesture(stretch, including: expanded ? .none : .all)
-            .onTapGesture { expanded ? collapse() : set(panel: true) }
+            // 收起时这块透明、但以前还接点按 → 正好盖在评论 / 转发上方，点空白就展开。现在只在展开时点它收回
+            .onTapGesture { if expanded { collapse() } }
+    }
+
+    private var wideGrip: some View {
+        Color.clear
+            .frame(maxWidth: .infinity)
+            .frame(height: 22)
+            .overlay { GlassGrip().tourTarget(.grip) }
+            .contentShape(Rectangle())
+            // 液态玻璃拉条贴在胶囊上方 6pt；触控区完全在胶囊外，不跟收藏 / 评论 / 转发重叠。
+            // 跟胶囊身上同一套上滑：要真往上拖够距离才展开，点一下 / 手指一抖都不算
+            .offset(y: -22)
+            .gesture(bodyStretch)
+            .accessibilityLabel("拉开面板")
     }
 
     /// 面板内两页：主面板（今天/搜索/歌手/我的）和外观页；整页 push——主面板整页左滑出，外观页从右边整页滑入，中途各露一半。
     private var panelPages: some View {
+        panelPagesBody.environment(\.insideGlass, true)
+    }
+
+    private var panelPagesBody: some View {
         GeometryReader { g in
             let w = g.size.width
             let back = min(max(backDrag, 0), w)
             let pages = explore.stack
-            let covered = paletteOpen || !pages.isEmpty
+            let covered = paletteOpen || !pages.isEmpty || commentsPage
             ZStack(alignment: .top) {
                 // 主面板：被推进页盖住时整页左移；右滑时只有最上一层下面那页跟着回来。
                 MusicPanel(player: player, onClose: { collapse() }, onPalette: { pushPalette(true) })
                     .environment(\.panelColumns, pose == .inner ? 2 : 1)
-                    .offset(x: covered ? -(w - (paletteOpen || pages.count == 1 ? back : 0)) : 0)
+                    .offset(x: covered ? -(w - (commentsPage || paletteOpen || pages.count == 1 ? back : 0)) : 0)
+                    .opacity(commentsPage && back == 0 ? 0 : 1)
                     .allowsHitTesting(!covered)
                     .accessibilityHidden(covered)
                 // 歌单广场 / 排行榜 / 歌单详情：一层压一层，下面的留着（保住滚动位置和所选分类）。
@@ -250,6 +345,13 @@ struct MusicDock: View {
                         .accessibilityHidden(songMenu.queueOpen)
                         .transition(.move(edge: .trailing))
                         .zIndex(100)
+                }
+                if commentsPage, let song = player.current {
+                    CommentsPanel(song: song, total: player.info?.commentCount ?? 0, back: { closeComments() })
+                        .id(song.id)
+                        .offset(x: back)
+                        .transition(.move(edge: .trailing))
+                        .zIndex(102)
                 }
                 if songMenu.queueOpen {
                     queuePage
@@ -328,7 +430,7 @@ struct MusicDock: View {
     private var gestureProbe: some View {
         PanelGestureProbe(
             // 设置页不开右滑返回：里面一堆滑块，横拉总误触返回（左上角有返回键）
-            enabled: expanded && !queueEditing, backEnabled: songMenu.queueOpen || (!paletteOpen && !explore.stack.isEmpty), topExtra: 16,
+            enabled: expanded && !queueEditing, backEnabled: commentsPage || songMenu.queueOpen || (!paletteOpen && !explore.stack.isEmpty), topExtra: 16,
             onPull: { drag = PanelGestureRules.follow($0) },
             onPullEnd: { projected in
                 if restH - projected > (collapsedH + expandedH) / 2 { set(panel: true) } else { collapse() }
@@ -336,6 +438,7 @@ struct MusicDock: View {
             onBack: { backDrag = $0; if !paletteOpen { explore.swiping() } },
             onBackEnd: { projected in
                 let goBack = PanelGestureRules.shouldGoBack(projected: projected, width: dockW)
+                if commentsPage { if goBack { closeComments() } else { withAnimation(.spring(response: 0.38, dampingFraction: 0.9)) { backDrag = 0 } }; return }
                 if songMenu.queueOpen { pushQueue(!goBack); return }
                 if paletteOpen { pushPalette(!goBack); return }
                 explore.swiping()
@@ -363,10 +466,35 @@ struct MusicDock: View {
         }
     }
 
+    /// 胶囊身上（封面 / 歌名 / 三个互动键）的上滑：起拖门槛 24pt、必须明显往上，
+    /// 点按时手指抖几个点不会被当成拖动（拖动一旦成立，按钮那下点按会被取消）
+    private var bodyStretch: AnyGesture<Void> {
+        AnyGesture(DragGesture(minimumDistance: 24, coordinateSpace: .global)
+            .onChanged { v in
+                guard -v.translation.height > abs(v.translation.width) * 1.5 || drag != 0 else { return }
+                drag = min(0, v.translation.height + 24)
+            }
+            .onEnded { v in
+                guard drag != 0 else { return }
+                // 手指实际要往上走满 60pt；快甩时再看惯性落点，防止轻点一下的速度被算成甩
+                let projected = restH - v.predictedEndTranslation.height
+                if v.translation.height < -60 && projected > (collapsedH + expandedH) / 2 { set(panel: true) }
+                else { withAnimation(.spring(response: 0.4, dampingFraction: 0.86)) { drag = 0 } }
+            }
+            .map { _ in () })
+    }
+
     private var stretch: AnyGesture<Void> {
         AnyGesture(DragGesture(minimumDistance: 6, coordinateSpace: .global)
-            .onChanged { drag = $0.translation.height }
+            .onChanged { v in
+                guard abs(v.translation.height) > abs(v.translation.width) else { return }
+                drag = v.translation.height
+            }
             .onEnded { v in
+                guard abs(v.translation.height) > abs(v.translation.width) else {
+                    withAnimation(.spring(response: 0.4, dampingFraction: 0.86)) { drag = 0 }
+                    return
+                }
                 let projected = restH - v.predictedEndTranslation.height
                 if projected > (collapsedH + expandedH) / 2 { set(panel: true) }
                 else if albumOpen && !expanded && projected > collapsedH + albumCardH / 2 { set(album: true) }
@@ -377,7 +505,8 @@ struct MusicDock: View {
 
     /// 展开后在列表上一滑：自动撑高一档（不用再拽把手）。只在展开、还没撑高时触发。
     private func liftForScroll() {
-        guard PanelGestureRules.shouldLift(mode: .watch, expanded: expanded, lifted: lifted) else { return }
+        // 直板机：只拉一段，列表滚动时不再继续往上撑
+        guard !DeviceForm.candybar, PanelGestureRules.shouldLift(mode: .watch, expanded: expanded, lifted: lifted) else { return }
         withAnimation(.spring(response: 0.4, dampingFraction: 0.86)) { lifted = true }
     }
 
@@ -386,13 +515,30 @@ struct MusicDock: View {
             expanded = panel
             albumOpen = album && !panel
             drag = 0
-            lifted = false
+            // 超宽屏（iPad / 横屏）一拉开就到最高那档，不再先停半高
+            lifted = panel
             // 收起后再展开回到原来的页（外观页不留着）
-            if !panel { paletteOpen = false; songMenu.queueOpen = false; queueEditing = false; backDrag = 0 }
+            if !panel { paletteOpen = false; songMenu.queueOpen = false; queueEditing = false; backDrag = 0; commentsPage = false }
         }
     }
 
     private func collapse() { set() }
+
+    /// 评论：胶囊直接拉高（撑高那一档），面板里推进评论页。
+    private func openComments() {
+        guard player.current != nil else { return }
+        if !expanded { set(panel: true) }
+        withAnimation(.spring(response: 0.42, dampingFraction: 0.88)) {
+            commentsPage = true
+            if !DeviceForm.candybar { lifted = true }
+        }
+    }
+
+    /// 评论页返回：从胶囊点进来的直接收回胶囊。
+    private func closeComments() {
+        withAnimation(.spring(response: 0.38, dampingFraction: 0.9)) { commentsPage = false; backDrag = 0 }
+        collapse()
+    }
 
 }
 
@@ -493,11 +639,13 @@ struct NowCapsule: View {
             }
             .frame(height: height)
             .clipped()
+            .simultaneousGesture(stretch ?? AnyGesture(TapGesture().map { _ in () }))
             SwipePlayButton(player: player, size: height - pad * 2,
                             width: CapsulePaging.rollerWidth(dockWidth: dockWidth, controlHeight: height - pad * 2, coverWidth: height - pad * 2),
                             pageHeight: height,
                             onDrag: follow, onPage: finish, onCancel: cancelDrag, onLong: onRollerLong)
                 .allowsHitTesting(!settling)
+                .tourTarget(.roller)
         }
         .padding(.horizontal, pad)
         .frame(height: height)
@@ -524,21 +672,30 @@ struct NowCapsule: View {
             .simultaneousGesture(LongPressGesture(minimumDuration: 0.5).onEnded { _ in
                 coverLongFired = true; onCoverLong()
             })
+            .modifier(TourIf(on: live, stop: .cover))
             // 歌名行、歌手行固定等高，进度条正好落在行中线，跟滚筒销钉一条水平线（DockTrackLayout）。
             VStack(alignment: .leading, spacing: DockTrackLayout.spacing) {
                 HStack(spacing: 6) {
-                    Text(live ? player.title : (song?.title ?? player.title))
-                        .font(.system(size: 16, weight: .semibold)).lineLimit(1).layoutPriority(1)
-                    if live { qualityChip }
-                    if active { AggListeningModeChip(player: player) }   // 取源中也显示当前模式
-                    Spacer(minLength: 0)
+                    // 歌名歌手在听歌页 / 灵动岛 / 锁屏都有了：当前页进度条上面只放音质 / 音效，翻页预览照旧显示歌名
+                    if !live {
+                        Text(song?.title ?? player.title)
+                            .font(.system(size: 16, weight: .semibold)).lineLimit(1).layoutPriority(1)
+                    }
+                    // 进度条上面：收藏 / 评论 / 分享；音质 / 音效挪到进度条下面
+                    if live { CapsuleActions(player: player) }
+                    if active && !live { AggListeningModeChip(player: player) }   // 取源中也显示当前模式
+                    if !live { Spacer(minLength: 0) }
                     if active && player.loadingText != nil { ProgressView().tint(.white).scaleEffect(0.65).frame(width: 14, height: 14) }
                 }
-                .frame(height: DockTrackLayout.lineRow, alignment: .bottom)
+                // 宽度固定跟胶囊走：放不下就被裁掉，不把胶囊撑变形。
+                // 当前页（三个互动键）不裁：键的可点范围要往上伸进胶囊上沿空白；三键平分整行，本身不会超宽
+                .frame(maxWidth: .infinity, minHeight: DockTrackLayout.lineRow, maxHeight: DockTrackLayout.lineRow, alignment: .bottomLeading)
+                .clipShape(Rectangle().inset(by: live ? -18 : 0))
                 if live {
-                    Scrubber(player: player)
+                    Scrubber(player: player).tourTarget(.scrubber)
                     subtitle
                         .frame(maxWidth: .infinity, minHeight: DockTrackLayout.lineRow, maxHeight: DockTrackLayout.lineRow, alignment: .topLeading)
+                        .clipped()
                 } else {
                     // 非当前页的占位进度线：跟 Scrubber 同粗同位置，翻页滑进来时不跳。
                     Capsule().fill(.white.opacity(0.2)).frame(height: DockTrackLayout.track)
@@ -554,7 +711,6 @@ struct NowCapsule: View {
             .frame(height: DockTrackLayout.stackHeight)
             .contentShape(Rectangle())
             .onTapGesture(perform: onInfo)
-            .simultaneousGesture(stretch ?? AnyGesture(TapGesture().map { _ in () }))
         }
         .frame(height: height)
     }
@@ -603,20 +759,21 @@ struct NowCapsule: View {
         withAnimation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.85)) { pageOffset = 0 }
     }
 
-    /// 第二行：歌手 · 词 X · 曲 Y（取源中 / 出错时显示状态）。
-    private var subtitle: some View {
-        let status = player.loadingText ?? player.errorText ?? player.noticeText
-        var parts = [player.artist]
-        let lyricist = player.info?.lyricist.nonEmpty ?? player.lyricCredits.lyricist.nonEmpty
-        let composer = player.info?.composer.nonEmpty ?? player.lyricCredits.composer.nonEmpty
-        if let lyricist, lyricist == composer { parts.append("词曲 \(lyricist)") } else {
-            if let lyricist { parts.append("词 \(lyricist)") }
-            if let composer { parts.append("曲 \(composer)") }
+    /// 进度条下面：已播 / 总长（取源中 / 出错时显示状态）。
+    @ViewBuilder private var subtitle: some View {
+        if let status = player.loadingText ?? player.errorText ?? player.noticeText {
+            Text(status)
+                .font(.system(size: 12))
+                .foregroundStyle(player.loadingText == nil ? .orange : .white.opacity(0.65))
+                .lineLimit(1)
+        } else {
+            // 音质 / 音效 + 听歌模式（放不下就被裁，不撑胶囊）
+            HStack(spacing: 6) {
+                qualityChip
+                sourceChip
+                AggListeningModeChip(player: player)
+            }
         }
-        return Text(status ?? parts.joined(separator: "  ·  "))
-            .font(.system(size: 12))
-            .foregroundStyle(status != nil && player.loadingText == nil ? .orange : .white.opacity(0.65))
-            .lineLimit(1)
     }
 
     /// 音质 / 音效角标：显示实际档位（+ 当前音效名）；点开是「音质 / 音效」面板。
@@ -637,6 +794,26 @@ struct NowCapsule: View {
             }
             .buttonStyle(.plain)
             .disabled(!player.hasQueue)
+            .tourTarget(.quality)
+        }
+    }
+
+    /// 音质右边：这首现在从哪家放（换源后跟着变；本地 / 缓存也照实显示）
+    @ViewBuilder private var sourceChip: some View {
+        if let song = player.current, !player.qualityLabel.isEmpty {
+            let p = player.borrowKey ?? AggPlayback.shared.platform(of: song)
+            let short = { (x: String) in PlatformBrand.name(x).replacingOccurrences(of: "音乐", with: "") }
+            // 本地 / 缓存：再带上这首原本是哪家的
+            let text = player.borrowFlash ?? (p == "cache" ? "缓存 · " + short(song.provider) : p == "local" ? "本地 · " + short(song.provider) : short(p))
+            Text(text)
+                .font(.system(size: 9.5, weight: .bold))
+                .foregroundStyle(.white.opacity(0.9))
+                .padding(.horizontal, 5).padding(.vertical, 2)
+                .background(RoundedRectangle(cornerRadius: 4).fill(PlatformBrand.color(p).opacity(0.45)))
+                .fixedSize()
+                .contentShape(Rectangle())
+                .onTapGesture { if player.borrowedNote != nil { player.showBorrowedNote() } }
+                .accessibilityLabel(player.borrowedNote ?? "播放源 \(PlatformBrand.name(p))")
         }
     }
 
@@ -756,5 +933,81 @@ enum RollerLongPress {
     static func outcome(held: Double, translation: CGSize) -> Outcome {
         guard stillHolding(translation) else { return .page }
         return held >= duration ? .menu : .toggle
+    }
+}
+
+/// 进度条下面的时间：已播 / 总长。每秒刷一次，只重画这几个字
+private struct DockClock: View {
+    @ObservedObject var player: SongPlayer
+    @State private var tick = 0
+    var body: some View {
+        let _ = tick
+        Text(Scrubber.clock(player.currentTime) + " / " + Scrubber.clock(player.duration))
+            .font(.system(size: 12).monospacedDigit())
+            .foregroundStyle(.white.opacity(0.65))
+            .lineLimit(1)
+            .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in
+                if player.isPlaying { tick &+= 1 }
+            }
+    }
+}
+
+/// 面板是否展开：鱼池 / 歌词据此降速（面板后面基本看不见）
+@MainActor final class DockPanelState: ObservableObject {
+    static let shared = DockPanelState()
+    @Published var open = false
+}
+
+extension EnvironmentValues {
+    /// 已经在一整块液态玻璃里面（展开的面板）：里面的按钮 / 卡片不再各自做液态玻璃，
+    /// 改成半透明色块。玻璃套玻璃每一层都要单独采样身后画面，面板一展开 GPU 就翻倍。
+    @Entry var insideGlass = false
+}
+
+private struct LiquidGlassMod<S: Shape>: ViewModifier {
+    let shape: S
+    let interactive: Bool
+    let tint: Color?
+    @Environment(\.insideGlass) private var inside
+
+    func body(content: Content) -> some View {
+        if inside {
+            content.background {
+                ZStack {
+                    shape.fill(Color.white.opacity(0.10))
+                    if let tint { shape.fill(tint.opacity(0.9)) }
+                    shape.stroke(Color.white.opacity(0.22), lineWidth: 0.6)
+                }
+            }
+        } else if #available(iOS 26.0, *) {
+            let g: Glass = interactive ? .regular.interactive() : .regular
+            content.glassEffect(tint.map { g.tint($0) } ?? g, in: shape)
+        } else {
+            content.background(.ultraThinMaterial, in: shape)
+        }
+    }
+}
+
+
+// MARK: - 超宽屏胶囊
+
+/// iPad / 直板机横屏：胶囊太长，拆成左边今天卡片翻页条 + 右边播放胶囊。
+enum WideDock {
+    static func isWide(_ size: CGSize) -> Bool {
+        if UIDevice.current.userInterfaceIdiom == .pad { return size.width >= 700 }
+        guard size.width > size.height else { return false }
+        // 直板机横屏；Duo 内屏横屏（内容区约 867 宽）。外屏横屏不到 700 宽，不拆
+        return DeviceForm.candybar || size.width >= 800
+    }
+    /// 右边播放胶囊的宽度：够放黑胶 + 进度 + 滚轮，剩下的都给卡片条。
+    static func capsuleW(_ full: CGFloat) -> CGFloat { min(560, max(420, full * 0.5)) }
+}
+
+/// 只在当前页登记引导位置（翻页预览那几页不算）
+private struct TourIf: ViewModifier {
+    let on: Bool
+    let stop: TourStop
+    func body(content: Content) -> some View {
+        if on { content.tourTarget(stop) } else { content }
     }
 }

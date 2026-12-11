@@ -244,6 +244,30 @@ extension QishuiMusicAPI {
         throw lastError
     }
 
+    /// 边下边播：按与 `playback` 相同的选档规则挑一条流，只返回地址 + 钥匙，不下载不解密。
+    /// 档位只靠平台元数据 + 文件头（几 KB）判断；整首下载那条路会在下完后再按实际文件复核一次，这里省掉。
+    func streamResource(trackID: String, quality: AudioQuality? = nil) async throws -> PlaybackResource {
+        try Task.checkCancellation()
+        let streams = try await playbackStreams(trackID: trackID)
+        let limit = quality.flatMap { AudioQuality.allCases.firstIndex(of: $0) }
+        let ordered = streams.sorted { ($0.rank, $0.bitrate ?? 0, $0.size) > ($1.rank, $1.bitrate ?? 0, $1.size) }
+        let matching = ordered.filter { stream in limit.map { $0 >= stream.rank } ?? true }
+        guard !matching.isEmpty else {
+            guard let low = ordered.last else { throw QishuiError.unavailable }
+            return low
+        }
+        let verifiesPremium = limit.map { $0 >= (AudioQuality.allCases.firstIndex(of: .lossless) ?? 0) } ?? true
+        guard verifiesPremium else { return matching[0] }
+        let checked = await Self.headerVerified(matching, session: session, agent: Self.browserAgent)
+        try Task.checkCancellation()
+        let fit = checked.filter { s in limit.map { $0 >= s.rank } ?? true }
+        let pool = fit.isEmpty ? checked : fit
+        guard let best = pool.max(by: { ($0.rank, $0.bitrate ?? 0, $0.size) < ($1.rank, $1.bitrate ?? 0, $1.size) }) else {
+            throw QishuiError.unavailable
+        }
+        return best
+    }
+
     /// `unifiedNames` titles the tiers like the other platforms (used when
     /// Qishui serves another platform's gray track).
     func playbackQualityOptions(trackID: String, unifiedNames: Bool = false) async throws -> [AudioQualityOption] {

@@ -40,18 +40,18 @@ enum QishuiAudio {
         return key
     }
 
-    private struct Box {
+    struct Box {
         let type: String
         let start: Int
         let payload: Range<Int>
         var end: Int { payload.upperBound }
     }
 
-    private static func read(_ bytes: Data, _ offset: Int, _ count: Int = 4) -> UInt64 {
+    static func read(_ bytes: Data, _ offset: Int, _ count: Int = 4) -> UInt64 {
         bytes[offset..<offset + count].reduce(0) { ($0 << 8) | UInt64($1) }
     }
 
-    private static func boxes(in bytes: Data, range: Range<Int>) throws -> [Box] {
+    static func boxes(in bytes: Data, range: Range<Int>) throws -> [Box] {
         var boxes: [Box] = []
         var cursor = range.lowerBound
         while cursor < range.upperBound {
@@ -74,7 +74,7 @@ enum QishuiAudio {
         return boxes
     }
 
-    private static func sampleTable(in bytes: Data, movie: Box) throws -> Box {
+    static func sampleTable(in bytes: Data, movie: Box) throws -> Box {
         var current = movie
         for type in ["trak", "mdia", "minf", "stbl"] {
             guard let box = try boxes(in: bytes, range: current.payload).first(where: { $0.type == type }) else {
@@ -247,7 +247,7 @@ enum QishuiAudio {
         }
     }
 
-    private final class Cipher {
+    final class Cipher {
         private let ref: CCCryptorRef
         init(key: Data, iv: Data) throws {
             var cryptor: CCCryptorRef?
@@ -274,5 +274,185 @@ enum QishuiAudio {
             guard status == kCCSuccess, written == input.count else { throw QishuiError.encryptedAudio }
             return result
         }
+    }
+}
+
+
+/// 边下边解密：密文按顺序一段段喂进来，吐出同样长度的明文（偏移一一对应，直接顺序写盘）。
+/// 汽水文件是 fast-start（moov 在 mdat 前、不加密）：先攒够 mdat 之前的头，解析出每个采样的大小 / IV / 子采样，
+/// 之后每凑齐一个采样就解一个。moov 在 mdat 后面的文件不支持（抛 NotStreamable，调用方退回整首下载）。
+final class QishuiStreamDecryptor {
+    struct NotStreamable: Error {}
+    private let key: Data
+    private var pending = Data()
+    /// 已经吐出去的字节数（= 输出文件里从 0 开始连续写好的长度，也等于已消化的密文长度）
+    private(set) var consumed = 0
+    private var parsed = false
+    private var sizes: [Int] = []
+    private var ivs: [Data] = []
+    private var subs: [[(clear: Int, enc: Int)]] = []
+    private var mediaStart = 0
+    private var mediaEnd = 0
+    private(set) var sampleCount = 0
+    private(set) var samplesDone = 0
+
+    init(key: Data) { self.key = key }
+
+    var progress: Double { sampleCount > 0 ? Double(samplesDone) / Double(sampleCount) : 0 }
+    var headerReady: Bool { parsed }
+
+    func feed(_ chunk: Data) throws -> Data {
+        pending.append(chunk)
+        var out = Data()
+        if !parsed {
+            guard let head = try parseHeader(plain: false) else { return out }
+            out.append(head)
+        }
+        var at = pending.startIndex
+        while samplesDone < sampleCount {
+            let size = sizes[samplesDone]
+            guard pending.endIndex - at >= size else { break }
+            let end = at + size
+            let cipher = try QishuiAudio.Cipher(key: key, iv: ivs[samplesDone])
+            if subs[samplesDone].isEmpty {
+                out.append(try cipher.apply(Data(pending[at..<end])))
+            } else {
+                var p = at
+                for s in subs[samplesDone] {
+                    out.append(pending[p..<p + s.clear]); p += s.clear
+                    if s.enc > 0 { out.append(try cipher.apply(Data(pending[p..<p + s.enc]))) }
+                    p += s.enc
+                }
+                out.append(pending[p..<end])
+            }
+            at = end
+            consumed += size
+            samplesDone += 1
+        }
+        if samplesDone == sampleCount, at < pending.endIndex {   // mdat 之后的尾巴原样
+            out.append(pending[at..<pending.endIndex]); consumed += pending.endIndex - at; at = pending.endIndex
+        }
+        pending = Data(pending[at..<pending.endIndex])
+        return out
+    }
+
+    /// 从已解密的开头接着解（开头缓存续传）：plainHead 必须在采样边界上（由 boundary 截出来的）。
+    func resume(plainHead: Data) throws {
+        pending = plainHead
+        guard try parseHeader(plain: true) != nil else { throw NotStreamable() }
+        var at = pending.startIndex
+        while samplesDone < sampleCount, pending.endIndex - at >= sizes[samplesDone] {
+            at += sizes[samplesDone]; consumed += sizes[samplesDone]; samplesDone += 1
+        }
+        guard at == pending.endIndex else { throw NotStreamable() }
+        pending = Data()
+    }
+
+    /// ≤ n 的最大采样边界（输出文件里的偏移）；头还没齐 = 0。
+    func boundary(atOrBelow n: Int) -> Int {
+        guard parsed, n >= mediaStart else { return 0 }
+        var at = mediaStart
+        for s in sizes { if at + s > n { break }; at += s }
+        return at
+    }
+
+    /// 头齐了：返回改好原始格式名的明文头（到 mdat 内容起点为止），并把 pending 截到 mdat 内容起点。
+    private func parseHeader(plain: Bool) throws -> Data? {
+        let bytes = pending
+        var cursor = 0
+        var movie: QishuiAudio.Box?
+        while cursor + 8 <= bytes.count {
+            var size = Int(QishuiAudio.read(bytes, cursor))
+            let type = String(decoding: bytes[cursor + 4..<cursor + 8], as: UTF8.self)
+            var header = 8
+            if size == 1 {
+                guard cursor + 16 <= bytes.count else { return nil }
+                size = Int(QishuiAudio.read(bytes, cursor + 8, 8)); header = 16
+            }
+            if type == "mdat" {
+                guard let movie else { throw NotStreamable() }
+                let start = cursor + header
+                guard bytes.count >= start else { return nil }
+                return try prepare(Data(bytes.prefix(start)), movie: movie, mediaStart: start,
+                                   mediaSize: size == 0 ? Int.max : size - header, plain: plain)
+            }
+            guard size >= header else { throw NotStreamable() }
+            if type == "moov" {
+                guard cursor + size <= bytes.count else { return nil }
+                movie = .init(type: type, start: cursor, payload: cursor + header..<cursor + size)
+            }
+            cursor += size
+        }
+        return nil
+    }
+
+    private func prepare(_ bytes: Data, movie: QishuiAudio.Box, mediaStart start: Int, mediaSize: Int, plain: Bool) throws -> Data {
+        let table = try QishuiAudio.sampleTable(in: bytes, movie: movie)
+        let children = try QishuiAudio.boxes(in: bytes, range: table.payload)
+        let movieChildren = try QishuiAudio.boxes(in: bytes, range: movie.payload)
+        guard let sizeBox = children.first(where: { $0.type == "stsz" }), sizeBox.payload.count >= 12,
+              let description = children.first(where: { $0.type == "stsd" }), description.payload.count >= 8,
+              let encryption = (children + movieChildren).first(where: { $0.type == "senc" }),
+              encryption.payload.count >= 8 else { throw QishuiError.encryptedAudio }
+        let sizeOffset = sizeBox.payload.lowerBound
+        let fixedSize = Int(QishuiAudio.read(bytes, sizeOffset + 4))
+        let count = Int(QishuiAudio.read(bytes, sizeOffset + 8))
+        var info = encryption.payload.lowerBound
+        let flags = QishuiAudio.read(bytes, info) & 0x00ff_ffff
+        guard flags & ~2 == 0, count > 0, count <= 4_194_304, count == Int(QishuiAudio.read(bytes, info + 4)),
+              fixedSize != 0 || count <= (sizeBox.payload.count - 12) / 4 else { throw QishuiError.encryptedAudio }
+        info += 8
+        let entries = try QishuiAudio.boxes(in: bytes, range: description.payload.lowerBound + 8..<description.end)
+        // 续传时拿到的是已解密的头：采样条目已改回原始格式名（mp4a / fLaC），取第一个条目
+        guard let entry = entries.first(where: { $0.type == "enca" }) ?? (plain ? entries.first : nil),
+              entry.payload.count >= 28 else { throw QishuiError.encryptedAudio }
+        let entryChildren = try QishuiAudio.boxes(in: bytes, range: entry.payload.lowerBound + 28..<entry.end)
+        let protection = (entryChildren + children).first { $0.type == "sinf" }
+        let protectionChildren = try protection.map { try QishuiAudio.boxes(in: bytes, range: $0.payload) } ?? []
+        let format = (protectionChildren + entryChildren).first { $0.type == "frma" && $0.payload.count >= 4 }
+        let original = format.map { bytes.subdata(in: $0.payload.lowerBound..<$0.payload.lowerBound + 4) } ?? Data("mp4a".utf8)
+        let scheme = protectionChildren.first { $0.type == "schi" }
+        let trackEncryption = try scheme.flatMap { try QishuiAudio.boxes(in: bytes, range: $0.payload).first { $0.type == "tenc" } }
+        let ivLength = trackEncryption.flatMap { $0.payload.count >= 8 ? Int(bytes[$0.payload.lowerBound + 7]) : nil } ?? 8
+        guard [8, 16].contains(ivLength), count <= (encryption.end - info) / ivLength else { throw QishuiError.encryptedAudio }
+
+        var total = 0
+        sizes.reserveCapacity(count); ivs.reserveCapacity(count); subs.reserveCapacity(count)
+        for _ in 0..<count {
+            let size = fixedSize > 0 ? fixedSize : Int(QishuiAudio.read(bytes, sizeOffset + 12 + sizes.count * 4))
+            guard size > 0, ivLength <= encryption.end - info else { throw QishuiError.encryptedAudio }
+            var iv = Data(bytes[info..<info + ivLength])
+            iv.append(contentsOf: repeatElement(UInt8(0), count: 16 - ivLength))
+            info += ivLength
+            var parts: [(clear: Int, enc: Int)] = []
+            if flags & 2 != 0 {
+                guard encryption.end - info >= 2 else { throw QishuiError.encryptedAudio }
+                let n = Int(QishuiAudio.read(bytes, info, 2)); info += 2
+                guard n <= (encryption.end - info) / 6 else { throw QishuiError.encryptedAudio }
+                var used = 0
+                for _ in 0..<n {
+                    let c = Int(QishuiAudio.read(bytes, info, 2)), e = Int(QishuiAudio.read(bytes, info + 2))
+                    info += 6
+                    guard c <= size - used, e <= size - used - c else { throw QishuiError.encryptedAudio }
+                    used += c + e
+                    parts.append((c, e))
+                }
+            }
+            sizes.append(size); ivs.append(iv); subs.append(parts)
+            total += size
+        }
+        guard info == encryption.end, mediaSize == Int.max || total == mediaSize else { throw QishuiError.encryptedAudio }
+        sampleCount = count
+        mediaStart = start
+        mediaEnd = start + total
+        var head = bytes
+        if !plain {
+            let typeOffset = entry.start + 4
+            head.replaceSubrange(typeOffset..<typeOffset + 4, with: original)
+        }
+        pending = Data(pending[(pending.startIndex + start)...])
+        consumed = start
+        parsed = true
+        return head
     }
 }

@@ -207,6 +207,15 @@ final class QQMusicAPI {
 
     /// 搜索歌曲（client_search_cp，本机与手机网络均可）
     func searchSongs(keyword: String, limit: Int = 30, offset: Int = 0) async throws -> [ProviderSong] {
+        // 老接口 search_for_qq_cp 现在常回 500：先走 musicu 目录搜索，失败或空再回老接口
+        if let page = try? await catalogSearch(keyword: keyword, type: .songs, limit: max(limit, 1), offset: max(offset, 0)),
+           !page.songs.isEmpty {
+            return page.songs
+        }
+        return try await legacySearchSongs(keyword: keyword, limit: limit, offset: offset)
+    }
+
+    private func legacySearchSongs(keyword: String, limit: Int, offset: Int) async throws -> [ProviderSong] {
         let pageSize = max(limit, 1)
         let page = max(offset, 0) / pageSize + 1
         guard let url = clientSearchURL(keyword: keyword, limit: pageSize, type: 0, page: page) else {
@@ -1325,6 +1334,28 @@ final class QQMusicAPI {
             ))
         }
         return QQCommentPage(comments: result, total: commentTotal)
+    }
+
+    /// 收藏人数（公开接口，不用登录）。m_numbers 封顶 1000001，大数用 m_show 的「5700w+」换算。
+    func fansCount(songID: Int) async throws -> Int {
+        let data = try await operation("music.musicasset.SongFavRead", "GetSongFansNumberById", ["v_songId": [songID]])
+        let key = String(songID)
+        let exact = Self.integerValue((data["m_numbers"] as? [String: Any])?[key])
+        let show = Self.text((data["m_show"] as? [String: Any])?[key]).replacingOccurrences(of: "+", with: "")
+        var shown = 0
+        if show.hasSuffix("w"), let v = Double(show.dropLast()) { shown = Int(v * 10_000) }
+        else if show.hasSuffix("亿"), let v = Double(show.dropLast()) { shown = Int(v * 100_000_000) }
+        else if let v = Int(show) { shown = v }
+        return max(exact, shown)
+    }
+
+    /// 只有 songmid 的歌（部分歌单 / 推荐接口不带数字 songid）换出数字 songid，评论接口只认数字 id。
+    func songID(mid: String) async throws -> Int {
+        let data = try await operation("music.trackInfo.UniformRuleCtrl", "CgiGetTrackInfo", ["mids": [mid], "types": [0]])
+        guard let track = (data["tracks"] as? [[String: Any]])?.first, case let id = Self.integerValue(track["id"]), id > 0 else {
+            throw ProviderRequestError.decoding("QQ Music songid")
+        }
+        return id
     }
 
     /// QQ 评论表情解码（[em]eXXXXXX[/em] → 对应 Unicode 表情）

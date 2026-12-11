@@ -187,6 +187,12 @@ final class SongPlayer: NSObject, ObservableObject {
     private static let lookAhead = 8
     /// 一闪而过的说明（如「汽水未登录，已改用 QQ」），底栏副标题显示几秒。
     @Published private(set) var noticeText: String?
+    /// 这首借了别家音源（本家没会员 / 放不了）的说明；底栏角标显示「借X」，点开看这句
+    @Published private(set) var borrowedNote: String?
+    /// 借了别家音源：借的是哪家（平台键，如 kugou）；角标照常显示这家
+    @Published private(set) var borrowKey: String?
+    /// 起播头 5 秒角标先显示「QQ无会员」，之后变回实际在放的那家
+    @Published private(set) var borrowFlash: String?
     private var platformWatch: AnyCancellable?
     /// 当前装进播放器的那份音频（秒开缓存放够 10 秒时从它复制）。
     private var loadedNow: NowSong?
@@ -206,6 +212,22 @@ final class SongPlayer: NSObject, ObservableObject {
         platformWatch = YDAggCore.shared.$platforms.dropFirst().removeDuplicates()
             .sink { [weak self] _ in Task { @MainActor in self?.platformsChanged() } }
         engine.onFinish = { [weak self] in self?.songFinished() }
+        // 边下边播半路断了（重试也没接上）：重取这首，接着当前位置放
+        engine.onStreamFailed = { [weak self] in
+            guard let self, self.isCurrentTrackLoaded, let id = self.current?.id else { return }
+            // 同一首 30 秒内最多重取 2 次，再断就跳下一首（防死循环）
+            let now = Date()
+            self.streamRetries = self.streamRetries.filter { $0.id == id && now.timeIntervalSince($0.at) < 30 }
+            guard self.streamRetries.count < 2 else {
+                StreamingAudio.note("断流重取超限，跳下一首")
+                self.streamRetries = []
+                self.nextSong()
+                return
+            }
+            self.streamRetries.append((id, now))
+            StreamingAudio.note("断流，重取当前这首")
+            self.reloadCurrentQuality()
+        }
         engine.applyUserEQ(eqGains)
         updateRoute()
         NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] _ in
@@ -292,18 +314,36 @@ final class SongPlayer: NSObject, ObservableObject {
         queue += add
     }
 
+    private func applyLyrics(_ song: NowSong) {
+        let wordLines = YRC.parse(song.words)
+        lines = LyricTranslation.attach(song.translation,
+                                        to: wordLines.isEmpty ? LRC.parse(song.lrc, duration: player?.duration ?? 300) : wordLines)
+        lyricCredits = Self.credits(in: song.lrc)
+    }
+
     /// 换歌：装新音频与歌词。fade > 0 = 旧歌渐出、新歌渐入（切歌过渡，见 CrossfadeCore.swift）；0 = 硬切。
     func load(_ song: NowSong, autoplay: Bool = true, fade: Double = 0) {
-        player = (try? engine.load(song.audio, fade: fade)) != nil ? engine : nil
+        do { try engine.load(song.audio, fade: fade, stream: song.stream); player = engine }
+        catch {
+            player = nil
+            StreamingAudio.note("装不上 \(song.title)：\(error) 文件在 \(FileManager.default.fileExists(atPath: song.audio.path))")
+        }
         loadedNow = player != nil ? song : nil
         naturalPending = false
         title = song.title
         artist = song.artist
         cover = song.coverURL
-        let wordLines = YRC.parse(song.words)
-        lines = LyricTranslation.attach(song.translation,
-                                        to: wordLines.isEmpty ? LRC.parse(song.lrc, duration: player?.duration ?? 300) : wordLines)
-        lyricCredits = Self.credits(in: song.lrc)
+        applyLyrics(song)
+        if let later = song.lyricLater {
+            let audio = song.audio
+            Task { [weak self] in
+                let l = await later.value
+                guard let self, var now = self.loadedNow, now.audio == audio else { return }
+                now.lrc = l.lrc; now.words = l.words; now.translation = l.translation; now.lyricLater = nil
+                self.loadedNow = now
+                self.applyLyrics(now)
+            }
+        }
         qualityLabel = AudioFileQuality.label(song.audio)
         if let t = pendingSeek { player?.seek(t); pendingSeek = nil }
         isPlaying = false
@@ -316,6 +356,12 @@ final class SongPlayer: NSObject, ObservableObject {
     var hasQueue: Bool { !queue.isEmpty }
     var current: YDSong? { queue.indices.contains(index) ? queue[index] : nil }
     var isCurrentTrackLoaded: Bool { current.map { $0.id == loadedID } ?? false }
+    /// 正在放的这首当前装进播放器的本地音频文件（下载时直接存这份，不再联网重下）。
+    var loadedAudioFile: URL? {
+        guard isCurrentTrackLoaded, let now = loadedNow else { return nil }
+        if let s = now.stream, !s.isComplete { return nil }   // 还在边下边播：没下完的不拿去存下载
+        return now.audio
+    }
 
     /// 放一组歌（搜索结果），从 start 开始；不续推荐。
     /// 本家已退出、别家也没有的歌（YDAggOffline 判死）不进队列；点的那首本身判死就不放，给一句原因。
@@ -403,6 +449,7 @@ final class SongPlayer: NSObject, ObservableObject {
         case .natural(let sec): fade = sec; natural = true
         case .ended: fade = 0
         }
+        StreamingAudio.note("jump \(transition) fade \(fade) 下一首已备好 \(readyIDs.contains(song.id))")
         // 自然交叉：旧歌接着放，等新歌装上再一起淡；手动：旧歌马上开始短渐出（下一首没取好也不会一下掐断）
         if !natural {
             if fade > 0 { player?.fadeOutForSwitch(fade) } else { player?.pause() }
@@ -413,14 +460,43 @@ final class SongPlayer: NSObject, ObservableObject {
         let off = YDAggOffline.shared.offReason(song)
         loadingText = off.map { "「\(song.title)」\($0)，正在找别家…" } ?? "正在取「\(song.title)」…"
         errorText = nil
+        let tTap = Date()
+        let wasReady = readyIDs.contains(song.id)
         playTask = Task {
             do {
-                let now = try await prepare(song).value
+                var now = try await prepare(song).value
+                StreamingAudio.note(String(format: "▶︎ %@ 点下到装上 %.2fs（预取%@）", song.title, Date().timeIntervalSince(tTap), wasReady ? "已好" : "未好"))
+                // 预取好的边下边播被停掉了（临时文件已删 / 下载失败）：作废重取，不然装不上就卡住
+                if !FileManager.default.fileExists(atPath: now.audio.path) || (now.stream?.failed ?? false) {
+                    StreamingAudio.note("预取作废重取 \(song.title) 文件在 \(FileManager.default.fileExists(atPath: now.audio.path)) 流失败 \(now.stream?.failed ?? false)")
+                    prepared[song.id] = nil; readyIDs.remove(song.id)
+                    now = try await prepare(song).value
+                }
                 guard !Task.isCancelled, current?.id == song.id else { return }
                 loadingText = nil
                 failStreak = 0
-                if let off, let p = AggPlayback.shared.using[song.id]?.platform, p != song.provider {
+                let shortName = { (x: String) in PlatformBrand.name(x).replacingOccurrences(of: "音乐", with: "") }
+                let keyOf = { (name: String) in PlatformBrand.order.first { PlatformBrand.name($0) == name || shortName($0) == name } }
+                let usingP = AggPlayback.shared.using[song.id]?.platform
+                let fromStore = usingP == "cache" || usingP == "local"
+                if let b = now.stream?.borrowed { MembershipHint.remember(song.id, from: b.from, reason: b.reason) }
+                else if !fromStore, now.stream != nil { MembershipHint.remember(song.id, from: nil, reason: nil) }
+                var lender: (key: String?, reason: String?)? = nil
+                if let b = now.stream?.borrowed ?? (fromStore ? MembershipHint.recalled(song.id) : nil) {
+                    lender = (keyOf(b.from), b.reason)
+                } else if let off, let p = usingP, p != song.provider {
                     notice("\(off)，已改用\(AggSourceText.short(p))")
+                } else if let p = usingP, p != song.provider, !fromStore {
+                    lender = (p, AggPlayback.shared.ownFailure[song.id])
+                }
+                if let lender {
+                    borrowKey = lender.key
+                    let flash = shortName(song.provider) + (MembershipHint.needsVIP(lender.reason) ? "无会员" : "放不了")
+                    borrowFlash = flash
+                    borrowedNote = MembershipHint.borrowed(own: song.provider, from: lender.key.map { PlatformBrand.name($0) } ?? "别家", reason: lender.reason)
+                    Task { try? await Task.sleep(for: .seconds(5)); if current?.id == song.id, borrowFlash == flash { borrowFlash = nil } }
+                } else {
+                    borrowKey = nil; borrowFlash = nil; borrowedNote = nil
                 }
                 if natural {
                     // 装上这一刻按旧歌真实剩余再对一次，渐出正好在文件结尾收完（多扣一个渲染块）
@@ -438,7 +514,14 @@ final class SongPlayer: NSObject, ObservableObject {
                 // 汽水音效目录（通用音效）对所有平台的本地文件都生效。
                 if effectCatalog == nil, YDAggCore.shared.isActive("qishui") { Task { if let c = await YDQishui.shared.effectCatalog() { effectCatalog = c; applyEffects() } } }
                 // 以下是汽水专属：按曲智能音效、档位、歌曲详情。其他平台跳过。
-                guard song.provider == "qishui", YDAggCore.shared.isActive("qishui") else { return }   // 汽水退出后不再拉详情 / 档位
+                // 其他平台：只拉胶囊上能拿到的数字（评论数 / 是否已收藏 / 分享链接）
+                if song.provider != "qishui" {
+                    if sameTrack, info != nil { return }
+                    let detail = await YDPlatforms.shared.trackInfo(song)
+                    if current?.id == song.id, !sameTrack || info == nil { info = detail; liked = detail.liked }
+                    return
+                }
+                guard YDAggCore.shared.isActive("qishui") else { return }   // 汽水退出后不再拉详情 / 档位
                 Task { let fx = await YDQishui.shared.intelligentEffect(trackID: song.trackID); if current?.id == song.id { smartEffect = fx; applyEffects() } }
                 Task { let g = (try? await YDQishui.shared.gears(trackID: song.trackID)) ?? []; if current?.id == song.id { gears = g } }
                 if sameTrack, info != nil { return }
@@ -454,7 +537,7 @@ final class SongPlayer: NSObject, ObservableObject {
                 failStreak += 1
                 // 跳过已判死的（退出平台后别家也没有），连续失败到上限就停（之前一首首跳个不停）。
                 let offline = YDAggOffline.shared
-                let why = error.localizedDescription
+                let why = MembershipHint.failed(error.localizedDescription, provider: song.provider)
                 if error is YDAggUnavailable {
                     // 本家退出、别家也没有：先把后面几首一起查清，判死的一次跳过。
                     errorText = "「\(song.title)」放不了：\(why)，正在查后面几首…"
@@ -522,6 +605,26 @@ final class SongPlayer: NSObject, ObservableObject {
                 liked = !target
                 if var i = info { i.likeCount -= target ? 1 : -1; i.liked = !target; info = i }
                 errorText = "收藏失败：\(error.localizedDescription)"
+            }
+        }
+    }
+
+    /// 长按爱心：只在某一家收藏 / 取消。
+    func like(only platform: String, liked target: Bool) {
+        guard let song = current else { return }
+        Task {
+            let r = await AggPlayback.shared.like(song, liked: target, only: platform)
+            let name = PlatformBrand.name(platform)
+            if !r.ok.isEmpty {
+                if target, current?.id == song.id, !liked {
+                    liked = true
+                    if var i = info { i.likeCount += 1; i.liked = true; info = i }
+                }
+                SongMenuCenter.shared.say(target ? "已在\(name)收藏" : "已在\(name)取消收藏")
+            } else if !r.missing.isEmpty {
+                SongMenuCenter.shared.say("\(name)没有这首")
+            } else if let why = r.failed.first?.value {
+                SongMenuCenter.shared.say("\(name)收藏失败：\(why)")
             }
         }
     }
@@ -644,9 +747,25 @@ final class SongPlayer: NSObject, ObservableObject {
     }
 
     /// 底栏副标题临时说明几秒。
-    private func notice(_ text: String) {
-        noticeText = text
-        Task { try? await Task.sleep(for: .seconds(4)); if noticeText == text { noticeText = nil } }
+    func showBorrowedNote() { if let n = borrowedNote { notice(n, seconds: 8) } }
+
+    /// 「|」分隔的多句依次轮播，每句 seconds / 句数
+    private func notice(_ text: String, seconds: Double = 4) {
+        let parts = text.split(separator: "|").map(String.init)
+        guard parts.count > 1 else {
+            noticeText = text
+            Task { try? await Task.sleep(for: .seconds(seconds)); if noticeText == text { noticeText = nil } }
+            return
+        }
+        let each = max(3, seconds / Double(parts.count))
+        Task {
+            for (i, part) in parts.enumerated() {
+                if i > 0, noticeText != parts[i - 1] { return }   // 被别的提示顶掉了
+                noticeText = part
+                try? await Task.sleep(for: .seconds(each))
+            }
+            if noticeText == parts.last { noticeText = nil }
+        }
     }
 
     /// strict：播放键下滑 = 明确要上一首，不走「放过 5 秒先回到开头」。
@@ -667,7 +786,7 @@ final class SongPlayer: NSObject, ObservableObject {
             ids.insert(queue[j].id)
             _ = prepare(queue[j])
         }
-        let keep = Set(queue[max(0, index - 1)...min(queue.count - 1, index + 2)].map(\.id))
+        let keep = Set(Self.window(queue, index).map(\.id))
         for id in browseWarm.subtracting(ids).subtracting(keep) where id != current?.id {
             prepared[id]?.cancel(); prepared[id] = nil; readyIDs.remove(id)
         }
@@ -675,10 +794,17 @@ final class SongPlayer: NSObject, ObservableObject {
     }
 
     /// 预取后面两首（汽水取源要整首下载+解密，提前做好切歌就快）。
+    /// 当前这首前一首到后两首；队列空 / 下标越界（登录换平台时队列刚清空）返回空，不越界崩
+    private static func window(_ q: [YDSong], _ i: Int) -> ArraySlice<YDSong> {
+        let lo = max(0, i - 1), hi = min(q.count - 1, i + 2)
+        return lo <= hi ? q[lo...hi] : []
+    }
+
     private func prefetchAhead() {
         for j in index + 1...index + 2 where queue.indices.contains(j) { _ = prepare(queue[j]) }
-        let keep = Set(queue[max(0, index - 1)...min(queue.count - 1, index + 2)].map(\.id)).union(browseWarm)
+        let keep = Set(Self.window(queue, index).map(\.id)).union(browseWarm)
         for (k, t) in prepared where !keep.contains(k) { t.cancel(); prepared[k] = nil; readyIDs.remove(k) }
+        StreamingAudio.keep(keep.union(current.map { [$0.id] } ?? []))   // 预取窗口外的边下边播停掉、删临时文件
     }
 
     private func prepare(_ song: YDSong) -> Task<NowSong, Error> {
@@ -737,6 +863,8 @@ final class SongPlayer: NSObject, ObservableObject {
     private var crossfade: CrossfadeChoice { CrossfadeChoice.current() }
     /// 已取好、能立刻装上的歌（prepare 完成）。
     private var readyIDs: Set<String> = []
+    /// 断流重取记录（防死循环）
+    private var streamRetries: [(id: String, at: Date)] = []
     /// 已经为自然交叉起了下一首、还没装上。
     private var naturalPending = false
     private var crossfadeTimer: Timer?
@@ -751,6 +879,7 @@ final class SongPlayer: NSObject, ObservableObject {
     private func warmTick() {
         guard isPlaying, isCurrentTrackLoaded, let song = current, warmRememberedID != song.id,
               let now = loadedNow, let player, player.currentTime >= WarmRules.minPlayed else { return }
+        if let s = now.stream, !s.isComplete { return }   // 边下边播：整首下完再存（下完前每次都回来看）
         warmRememberedID = song.id
         let platform = AggPlayback.shared.using[song.id]?.platform ?? song.provider
         WarmCache.shared.remember(song, now: now, platform: platform, played: player.currentTime)
@@ -769,6 +898,9 @@ final class SongPlayer: NSObject, ObservableObject {
         guard isPlaying, !naturalPending, let player, hasQueue, isCurrentTrackLoaded,
               index + 1 < queue.count else { return }
         let next = queue[index + 1]
+        if player.renderedRemaining < 12, Int(player.renderedRemaining * 10) % 10 == 0 {
+            StreamingAudio.note(String(format: "tick 剩 %.1f 时长 %.1f 下一首备好 %d", player.renderedRemaining, player.duration, readyIDs.contains(next.id) ? 1 : 0))
+        }
         guard let sec = CrossfadePlan.naturalStart(remaining: player.renderedRemaining, songDuration: player.duration,
                                                    seconds: crossfade.naturalSeconds, nextReady: readyIDs.contains(next.id),
                                                    sleepFading: fadeGain < 0.999) else { return }
@@ -866,11 +998,12 @@ enum AppFonts {
     static let round = "ZCOOLXiaoWei-Regular"
 
     static func register() {
-        for name in ["MaShanZheng-Regular", "ZCOOLXiaoWei-Regular"] {
+        for name in LyricFonts.bundled.map(\.id) {
             if let url = Bundle.main.url(forResource: name, withExtension: "ttf") {
                 CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
             }
         }
+        LyricFonts.activateSelected()
     }
 }
 
@@ -902,5 +1035,6 @@ enum NowPlaying {
             info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        LiveNowPlaying.sync(p)
     }
 }

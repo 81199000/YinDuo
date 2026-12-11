@@ -8,24 +8,17 @@ struct VinylDisc: View {
     let url: URL?
     let size: CGFloat
     let playing: Bool
-    @State private var base: Double = 0
-    @State private var since: Date?
+    @ObservedObject private var dockPanel = DockPanelState.shared
     /// 一圈秒数（真黑胶 1.8 秒太快，看着晕）。
     private let period: Double = 9
 
     var body: some View {
-        // 9 秒一圈，30 帧足够顺；不限的话 ProMotion 会把整屏拉到 120Hz
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !playing)) { ctx in
-            let t = base + (since.map { ctx.date.timeIntervalSince($0) } ?? 0)
-            disc.rotationEffect(.degrees(t / period * 360))
-        }
+        // 转圈交给系统渲染进程（Core Animation）：主线程不用每秒重算 30 次界面
+        // 面板展开时黑胶在玻璃里：降到 15 帧转（9 秒一圈，看不出差别）
+        SpinHost(playing: playing, period: period, fps: dockPanel.open ? 15 : 30) { disc }
         .frame(width: size, height: size)
         .overlay { Tonearm(size: size).rotationEffect(.degrees(playing ? 17 : -8), anchor: UnitPoint(x: 0.9, y: 0.06)) }
         .animation(.spring(response: 0.7, dampingFraction: 0.75), value: playing)
-        .onAppear { if playing { since = .now } }
-        .onChange(of: playing) { _, now in
-            if now { since = .now } else if let s = since { base += Date.now.timeIntervalSince(s); since = nil }
-        }
     }
 
     private var disc: some View {
@@ -71,5 +64,79 @@ struct Tonearm: View {
         }
         .frame(width: size, height: size)
         .allowsHitTesting(false)
+    }
+}
+
+/// 把 SwiftUI 内容放进一个 UIView，用 CABasicAnimation 让它转：动画在渲染进程里跑，
+/// 暂停时记住当前角度停住，再播从那里接着转。
+private struct SpinHost<Content: View>: UIViewRepresentable {
+    let playing: Bool
+    let period: Double
+    var fps: Float = 30
+    @ViewBuilder let content: () -> Content
+
+    final class Box: UIView {
+        let host: UIHostingController<AnyView>
+        var angle: CGFloat = 0
+        init(_ v: AnyView) {
+            host = UIHostingController(rootView: v)
+            super.init(frame: .zero)
+            host.view.backgroundColor = .clear
+            // 不吃安全区：否则内容被推偏，转起来是绕着别的点转（偏心）
+            host.safeAreaRegions = []
+            host.view.translatesAutoresizingMaskIntoConstraints = true
+            addSubview(host.view)
+        }
+        required init?(coder: NSCoder) { fatalError() }
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            host.view.bounds = bounds
+            host.view.center = CGPoint(x: bounds.midX, y: bounds.midY)
+        }
+        var fps: Float = 30
+        func spin(_ on: Bool, period: Double) {
+            let l = host.view.layer
+            if on {
+                guard l.animation(forKey: "spin") == nil else { return }
+                let a = CABasicAnimation(keyPath: "transform.rotation.z")
+                a.fromValue = angle
+                a.toValue = angle + .pi * 2
+                a.duration = period
+                a.repeatCount = .infinity
+                a.isRemovedOnCompletion = false
+                // 限 30 帧：不限的话 ProMotion 会把整屏拉到 120Hz，连带歌词、液态玻璃每秒重合成 120 次
+                a.preferredFrameRateRange = CAFrameRateRange(minimum: min(15, fps), maximum: fps, preferred: fps)
+                l.add(a, forKey: "spin")
+            } else {
+                guard l.animation(forKey: "spin") != nil else { return }
+                angle = (l.presentation()?.value(forKeyPath: "transform.rotation.z") as? CGFloat) ?? angle
+                l.removeAnimation(forKey: "spin")
+                l.setValue(angle, forKeyPath: "transform.rotation.z")
+            }
+        }
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            // 回前台 / 重新挂上窗口时系统会把动画摘掉，补回来
+            if window != nil, wantSpin { host.view.layer.removeAnimation(forKey: "spin"); spin(true, period: period) }
+        }
+        var wantSpin = false
+        var period: Double = 9
+    }
+
+    func makeUIView(context: Context) -> Box {
+        let b = Box(AnyView(content()))
+        b.backgroundColor = .clear
+        return b
+    }
+
+    func updateUIView(_ b: Box, context: Context) {
+        b.host.rootView = AnyView(content())
+        if b.fps != fps {
+            b.spin(false, period: period)   // 换帧率：记下当前角度停住，下面再按新帧率接着转
+            b.fps = fps
+        }
+        b.wantSpin = playing
+        b.period = period
+        b.spin(playing, period: period)
     }
 }

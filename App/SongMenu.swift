@@ -20,16 +20,38 @@ final class SongMenuCenter: ObservableObject {
     /// 待打开的歌手 / 专辑页（MusicPanel 切到歌手 Tab，AggArtistPage 接走后置空）。
     @Published var pendingRoute: AggArtistRoute?
     /// 面板里推着待播清单页（外观设置 → 待播清单）。
+    /// 别处（歌词页竖排）要开评论：MusicDock 接走后置回 false。
+    @Published var commentsOpen = false
     @Published var queueOpen = ProcessInfo.processInfo.environment["YD_QUEUE"] == "1"
+    /// 菜单一打开就进「下载」列表页（胶囊下载键长按）。
+    @Published private(set) var downloadPage = false
     private var toastTask: Task<Void, Never>?
 
-    func present(_ song: YDSong, fromDock: Bool = false) {
+    func present(_ song: YDSong, fromDock: Bool = false, download: Bool = false) {
         self.fromDock = fromDock
+        downloadPage = download
         withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) { self.song = song }
     }
 
     func dismiss() {
         withAnimation(.spring(response: 0.3, dampingFraction: 0.9)) { song = nil }
+    }
+
+    /// 下载一首：正在放的这首直接把已缓存好的音频存进下载，不重下；其余（或存不进的）照常联网下载。
+    func download(_ song: YDSong, player: SongPlayer, quiet: Bool = false) {
+        let dl = YDDownload.shared
+        if dl.isDownloaded(song) { if !quiet { say("已下载，在「设置 › 下载管理」里") }; return }
+        if dl.isPending(song) { if !quiet { say("正在下载，到「设置 › 下载管理」看进度") }; return }
+        let file = player.current?.id == song.id ? player.loadedAudioFile : nil
+        let platform = AggPlayback.shared.using[song.id]?.platform ?? song.provider
+        Task {
+            if let file, await dl.adoptPlaying(song, file: file, platform: platform) {
+                if !quiet { say("已下载（用正在放的这份，不重新下载）") }
+                return
+            }
+            await dl.enqueue([song], collection: nil, name: nil, quality: AggDownloadPrefs.quality)
+            if !quiet { say("开始下载（\(YDDownload.qualityName(AggDownloadPrefs.quality))）") }
+        }
     }
 
     func say(_ text: String) {
@@ -125,7 +147,7 @@ struct SongMenuOverlay: View {
     }
 }
 
-private enum SongMenuPage: Equatable { case main, playlists, create, artists, upNext }
+private enum SongMenuPage: Equatable { case main, playlists, create, artists, upNext, download }
 
 /// 「接下来播放」列表的纯规则（scripts/test-queue-menu.sh 抽出来单测）
 enum SongMenuUpNext {
@@ -146,7 +168,10 @@ private struct SongMenuCard: View {
     @ObservedObject private var mine = YDAggMine.shared
     @ObservedObject private var source = YDAggSource.shared
     @ObservedObject private var core = YDAggCore.shared
-    @State private var page: SongMenuPage = SongMenuDebug.mode == "add" ? .playlists : SongMenuDebug.mode == "create" ? .create : .main
+    @ObservedObject private var dl = YDDownload.shared
+    @State private var page: SongMenuPage = SongMenuCenter.shared.downloadPage ? .download
+        : SongMenuDebug.mode == "add" ? .playlists : SongMenuDebug.mode == "create" ? .create : .main
+    @State private var picked: Set<String> = []
     @State private var busy: String?
     @State private var error: String?
     @State private var newName = ""
@@ -164,6 +189,7 @@ private struct SongMenuCard: View {
                 case .create: createPage
                 case .artists: artistsPage
                 case .upNext: upNextPage
+                case .download: downloadPage
                 }
             }
             .transition(.opacity)
@@ -210,6 +236,7 @@ private struct SongMenuCard: View {
         case .create: "新建歌单"
         case .artists: "去歌手页"
         case .upNext: "接下来播放"
+        case .download: "下载"
         }
     }
 
@@ -229,6 +256,9 @@ private struct SongMenuCard: View {
                     SongMenuCenter.shared.dismiss()
                 }
                 .disabled(isCurrent)
+            }
+            item("下载", icon: "arrow.down.circle", note: downloadNote, chevron: true, id: "songMenuDownload") {
+                picked = []; page = .download
             }
             item("加入歌单", icon: "text.badge.plus", note: addNote, chevron: true, id: "songMenuAdd") { page = .playlists }
                 .disabled(menu.platforms.isEmpty)
@@ -445,6 +475,92 @@ private struct SongMenuCard: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("songMenuUpNext.\(i)")
+    }
+
+    // MARK: 下载（当前在听的列表：每行可单独下，也可勾选批量下）
+
+    private var downloadSongs: [YDSong] {
+        let q = player.queue
+        return q.isEmpty ? [song] : q
+    }
+
+    private var downloadNote: String {
+        let n = downloadSongs.count, done = downloadSongs.filter { dl.isDownloaded($0) }.count
+        return "当前列表 \(n) 首" + (done > 0 ? "，已下载 \(done)" : "") + " · \(YDDownload.qualityName(AggDownloadPrefs.quality))"
+    }
+
+    private var downloadPage: some View {
+        let songs = downloadSongs
+        let todo = songs.filter { !dl.isDownloaded($0) && !dl.isPending($0) }
+        let chosen = songs.filter { picked.contains($0.id) }
+        return VStack(spacing: 0) {
+            HStack(spacing: 14) {
+                Button(picked.isEmpty ? "全选" : "全不选") {
+                    picked = picked.isEmpty ? Set(todo.map(\.id)) : []
+                }
+                .accessibilityIdentifier("songMenuDownloadAll")
+                Spacer()
+                Button {
+                    for s in chosen { SongMenuCenter.shared.download(s, player: player, quiet: true) }
+                    SongMenuCenter.shared.say("已加入下载 \(chosen.count) 首，到「设置 › 下载管理」看进度")
+                    picked = []
+                } label: {
+                    Text(chosen.isEmpty ? "勾选要下载的歌" : "下载已选 \(chosen.count) 首")
+                        .font(.system(size: 14, weight: .bold))
+                        .padding(.horizontal, 14).frame(height: 32)
+                        .liquidGlass(Capsule(), interactive: true, tint: .cyan.opacity(chosen.isEmpty ? 0.08 : 0.45))
+                }
+                .disabled(chosen.isEmpty)
+                .accessibilityIdentifier("songMenuDownloadPicked")
+            }
+            .font(.system(size: 14, weight: .semibold)).foregroundStyle(.cyan).buttonStyle(.plain)
+            .padding(.horizontal, 18).padding(.vertical, 10)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(Array(songs.enumerated()), id: \.offset) { i, s in downloadRow(s).id(i) }
+                    }
+                    .padding(.bottom, 6)
+                }
+                .frame(height: min(380, CGFloat(songs.count) * 54 + 6))
+                .onAppear { if songs.count > 6 { proxy.scrollTo(max(0, player.index - 1), anchor: .top) } }
+            }
+        }
+    }
+
+    private func downloadRow(_ s: YDSong) -> some View {
+        let done = dl.isDownloaded(s), busy = dl.isPending(s), on = picked.contains(s.id)
+        let playing = player.current?.id == s.id
+        return HStack(spacing: 12) {
+            Button {
+                guard !done, !busy else { return }
+                if on { picked.remove(s.id) } else { picked.insert(s.id) }
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: done ? "checkmark.circle.fill" : on ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 20))
+                        .foregroundStyle(done ? .white.opacity(0.25) : on ? .cyan : .white.opacity(0.4))
+                    CoverThumb(url: s.coverURL, size: 40)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(s.title).font(.system(size: 15, weight: .semibold)).lineLimit(1)
+                            .foregroundStyle(playing ? .cyan : .white)
+                        Text(s.artist).font(.system(size: 12)).foregroundStyle(.white.opacity(0.6)).lineLimit(1)
+                    }
+                    Spacer(minLength: 6)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            Button { SongMenuCenter.shared.download(s, player: player) } label: {
+                Image(systemName: done ? "arrow.down.circle.fill" : busy ? "arrow.down.circle.dotted" : "arrow.down.circle")
+                    .font(.system(size: 22, weight: .semibold))
+                    .foregroundStyle(done ? .cyan : .white.opacity(0.85))
+                    .frame(width: 44, height: 40).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(done ? "已下载" : busy ? "下载中" : "下载")
+        }
+        .padding(.leading, 18).padding(.trailing, 8).padding(.vertical, 7)
     }
 
     // MARK: 多位歌手

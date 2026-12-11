@@ -47,10 +47,7 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
 
     var detail: String {
         switch self {
-        case .play: "待播清单 · 切歌淡入淡出"
-        case .pond: "池底主题 · 水底封面 · 鱼 · 水声 · 睡眠"
-        case .lyrics: "播放方式 · 歌词样式 · 翻译 · 字体"
-        case .downloads, .notices, .about: ""
+        case .play, .pond, .lyrics, .downloads, .notices, .about: ""
         }
     }
 }
@@ -112,35 +109,21 @@ struct AggSettingsPage: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                hero
                 group("听歌") {
                     row(.play)
                     divider
-                    row(.downloads, value: downloadSummary)
-                    divider
                     row(.lyrics)
-                }
-                group("鱼池") {
+                    divider
                     row(.pond)
                 }
-                group("账号") {
-                    action(symbol: "globe", tint: Color(red: 0.2, green: 0.55, blue: 0.95), title: "浏览器登录",
-                           sub: "电脑浏览器输入地址，扫码登录各平台", value: "\(loggedCount)/5 已登录", id: "settings.lanLogin") {
-                        LanLoginNav.shared.open = true
-                    }
-                }
-                group("帮助与反馈") {
+                group("其他") {
                     row(.notices, badge: notices.unread, value: notices.items.isEmpty ? "暂无" : nil)
                     divider
-                    action(symbol: "exclamationmark.bubble.fill", tint: Color(red: 0.95, green: 0.3, blue: 0.3), title: "问题反馈",
-                           sub: "自动带上机型和操作日志", id: "settings.feedback") { SettingsNav.shared.feedback = .new }
-                    divider
-                    action(symbol: "tray.full.fill", tint: Color(red: 0.35, green: 0.45, blue: 0.95), title: "我的反馈",
-                           sub: "看处理进度和开发者回复", value: feedback.records.isEmpty ? nil : "\(feedback.records.count) 条",
-                           badge: feedback.unreadCount, id: "settings.myFeedback") { SettingsNav.shared.feedback = .mine }
-                    divider
-                    action(symbol: "play.rectangle.fill", tint: Color(red: 0.14, green: 0.14, blue: 0.16), title: "抖音看教程",
-                           sub: "关注「\(YinDuoAbout.douyinName)」，新功能先在这里讲", id: "settings.douyin") { YinDuoAbout.openDouyin() }
+                    action(symbol: "exclamationmark.bubble.fill", tint: Color(red: 0.95, green: 0.3, blue: 0.3), title: "反馈",
+                           sub: "", value: feedback.records.isEmpty ? nil : "\(feedback.records.count) 条",
+                           badge: feedback.unreadCount, id: "settings.feedback") {
+                        SettingsNav.shared.feedback = feedback.records.isEmpty ? .new : .mine
+                    }
                     divider
                     row(.about, badge: update.hasUpdate ? 1 : 0, value: update.hasUpdate ? "有新版" : "v\(YinDuoAbout.version)")
                 }
@@ -148,39 +131,6 @@ struct AggSettingsPage: View {
             .padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 20)
         }
         .scrollIndicators(.hidden)
-    }
-
-    // MARK: 名片
-
-    private var hero: some View {
-        Button { open(.about) } label: {
-            HStack(spacing: 14) {
-                AppIconImage(size: 58)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("音多").font(.system(size: 22, weight: .bold))
-                    Text("音乐本无门户").font(.system(size: 13)).foregroundStyle(.white.opacity(0.6))
-                    HStack(spacing: 6) {
-                        Text("v\(YinDuoAbout.version) (\(YinDuoAbout.build))").font(.system(size: 12, design: .monospaced))
-                            .foregroundStyle(.white.opacity(0.45))
-                        if update.hasUpdate, let v = update.latest?.version {
-                            Text("新版 \(v)").font(.system(size: 11, weight: .bold)).foregroundStyle(.black)
-                                .padding(.horizontal, 7).padding(.vertical, 2).background(Color.cyan, in: Capsule())
-                        }
-                    }
-                }
-                Spacer()
-                Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(.white.opacity(0.35))
-            }
-            .padding(16)
-            .background {
-                RoundedRectangle(cornerRadius: 24, style: .continuous)
-                    .fill(LinearGradient(colors: [Color.cyan.opacity(0.22), Color.blue.opacity(0.08)], startPoint: .topLeading, endPoint: .bottomTrailing))
-            }
-            .liquidGlass(RoundedRectangle(cornerRadius: 24, style: .continuous), interactive: true)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("settings.hero")
     }
 
     // MARK: 分组 / 行
@@ -369,7 +319,7 @@ struct SettingsAboutPage: View {
                 VStack(spacing: 8) {
                     AppIconImage(size: 84)
                     Text("音多").font(.system(size: 24, weight: .bold))
-                    Text("版本 \(YinDuoAbout.version) (\(YinDuoAbout.build))").font(.system(size: 13, design: .monospaced))
+                    Text("版本 \(YinDuoAbout.version)").font(.system(size: 13, design: .monospaced))
                         .foregroundStyle(.white.opacity(0.5))
                 }
                 .padding(.top, 10)
@@ -385,6 +335,20 @@ struct SettingsAboutPage: View {
                     info("账号凭证", "只存在本机，不上传")
                     Divider().overlay(.white.opacity(0.08)).padding(.leading, 16)
                     link("源码", "github.com/81199000/YinDuo", YinDuoAbout.sourceURL, id: "about.source")
+                    Divider().overlay(.white.opacity(0.08)).padding(.leading, 16)
+                    Button {
+                        SettingsNav.shared.category = nil
+                        OpsTourReplay.request()
+                    } label: {
+                        HStack {
+                            Text("重看操作介绍").font(.system(size: 15))
+                            Spacer()
+                            Image(systemName: "hand.point.up.left").foregroundStyle(.cyan)
+                        }
+                        .padding(.horizontal, 16).padding(.vertical, 13).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("about.tour")
                 }
                 .liquidGlass(RoundedRectangle(cornerRadius: 20, style: .continuous))
 
@@ -531,6 +495,11 @@ struct SettingsFeedbackHost: ViewModifier {
                     .toolbar {
                         ToolbarItem(placement: .topBarLeading) {
                             Button("关闭") { nav.feedback = nil }
+                        }
+                        if route == .mine {   // 设置里只有一行「反馈」：有记录先看记录，右上角写新的
+                            ToolbarItem(placement: .topBarTrailing) {
+                                Button("新反馈") { nav.feedback = .new }
+                            }
                         }
                     }
                 }

@@ -16,15 +16,21 @@ need App/MusicDock.swift 'AggDownloadsPage(player: player'
 need App/MusicDock.swift 'settingsNav.category?.title'
 
 # 键名不变
-for k in '"lyricInk"' '"lyricHalo"' '"lyricTrans"' '"foldCover"' 'CoverSink.storageKey' \
-         'CoverSink.alignKey' 'CoverSink.glareKey' 'GlassTiltMotion.glassTiltFollowKey' 'GlassTiltMotion.glassTiltSheenKey' \
-         'PondSFX.enabledKey' 'PondSFX.impactKey' 'PondSFX.touchKey' 'PondSFX.volumeKey' 'SleepMode.timerKey' \
-         'SleepMode.brightnessKey' 'SleepMode.clockKey' 'SleepMode.startMinuteKey'; do
+# 极简设置：只留一键开关，键名不变
+for k in '"lyricTrans"' 'CoverSink.storageKey' 'PondSFX.enabledKey' 'PondBeat.enabledKey' 'CrossfadeChoice.storageKey'; do
   need App/PondPicker.swift "@AppStorage($k)"
 done
 need App/PondPicker.swift 'PlayQueueEntryRow(player: player)'
-need App/PondPicker.swift 'PondBeatSettingsSection()'
 need App/PondPicker.swift 'Toggle("显示翻译", isOn: $lyricTrans)'
+need App/PondPicker.swift 'Section("池中的鱼")'
+need App/PlayQueuePage.swift 'playQueueDownloadAll'
+need App/PlayQueuePage.swift 'downloadIcon(s)'
+need App/Settings/YinDuoServices.swift 'd.set(true, forKey: WarmCache.enabledKey)'
+need App/PondPicker.swift 'LyricMode.simple'
+need App/Settings/YinDuoServices.swift 'migrate.simpleLyricMode.v1'
+for s in 'WarmCacheSettingRows' 'Slider(' 'DatePicker(' 'PondSFXSoundRows' 'LyricTemplates.all' '"衬底"' '"字色取自封面"'; do
+  grep -qF -- "$s" App/PondPicker.swift && { echo "✗ 设置里不该再有：$s"; fail=1; } || n=$((n+1))
+done
 
 # 我的页：音乐平台每次默认收起（不记忆），一家没登录强制展开；外观块搬走
 need App/Aggregate/AggMinePage.swift '@State private var accountsOpen'

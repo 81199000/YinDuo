@@ -35,11 +35,16 @@ struct LidGeometry: Equatable {
     /// 半折叠 + 封面流：歌词放在两侧专辑让开后的中间空档里（播放态），只放当前一句
     var flowLyric = false
 
+    /// 横屏左右安全区（灵动岛在哪边哪边就大）
+    @MainActor static var systemSides: (left: CGFloat, right: CGFloat) {
+        let w = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
+        return (w?.safeAreaInsets.left ?? 0, w?.safeAreaInsets.right ?? 0)
+    }
     @MainActor static var systemTop: CGFloat {
         let w = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
         return max(24, w?.safeAreaInsets.top ?? 30)
     }
-    static let maxFont: CGFloat = 30
+    static var maxFont: CGFloat { 30 * LyricScale.k }
     /// 铺满顶部：上两角贴屏幕圆角，下两角用同一个圆角，收起高度 = 2 × 屏幕圆角（上下圆弧对称）。
     var screenRadius: CGFloat = 55
 
@@ -53,8 +58,14 @@ struct LidGeometry: Equatable {
     /// 外屏：摄像头在右边 → 屏幕左侧是直角边（铰链那侧），玻璃左下角也做直角；反之亦然
     var squareLeft: Bool { camera.map { $0.midX > size.width / 2 } ?? false }
     var squareRight: Bool { camera.map { $0.midX <= size.width / 2 } ?? false }
-    /// 收起时歌词那一行的中心：内屏 = 屏幕圆角处；外屏 = 和摄像头同一水平线
-    var lyricY: CGFloat { camera?.midY ?? screenRadius }
+    /// 收起时歌词那一行的中心：内屏 = 屏幕圆角处；外屏 = 和摄像头同一水平线；
+    /// 直板机（灵动岛 / 刘海占住顶部一整条，安全区顶部很高）= 让到灵动岛下面
+    var lyricY: CGFloat {
+        if let c = camera { return c.midY }
+        return topInset > Self.islandTop ? topInset + 18 : screenRadius
+    }
+    /// 安全区顶部超过这个值 = 顶部有灵动岛/刘海（折叠屏内屏、无岛屏约 24）
+    static let islandTop: CGFloat = 40
     /// 外屏摄像头那侧的下圆角：圆心放在摄像头中心，半径 = 摄像头到屏幕侧边的距离 →
     /// 圆弧和摄像头开孔同心，开孔四周一圈等宽，和屏幕上角的圆弧也基本同心。
     var cameraR: CGFloat? {
@@ -63,6 +74,7 @@ struct LidGeometry: Equatable {
     /// 收起高度：外屏 = 摄像头中心 + 同心圆角半径（下沿圆弧刚好绕着摄像头）；内屏 = 上下对称
     var peekH: CGFloat {
         if let c = camera, let r = cameraR { return c.midY + r }
+        if topInset > Self.islandTop { return lyricY + 30 }   // 直板机：灵动岛下面一行，不对称加高
         return lyricY * 2
     }
     /// 半折叠时下沿就是折痕，一条直线，不倒角
@@ -108,7 +120,9 @@ struct LidGeometry: Equatable {
                 // 播放态不再有信息条：歌词 + 后两句整块往下，用到折痕
                 let r = FoldFlowLayout.lyricSlot(width: size.width, foldH: f)
                 // 听歌模式：歌词就在歌名歌手下面
-                if FoldFlowLayout.stage { return CGPoint(x: r.midX, y: r.minY + 34) }
+                // 直板机横屏听歌：当前句在专辑高度的正中（上下两句也都在胶囊上方）
+                if FoldFlowLayout.land { return CGPoint(x: r.midX, y: r.midY - 20) }
+                if FoldFlowLayout.stage { return CGPoint(x: r.midX, y: FoldFlowLayout.mirror ? r.minY + r.height * 0.2 : r.minY + 34) }
                 return CGPoint(x: r.midX, y: FoldFlowModeRules.lyricFocusY(slotTop: r.minY, slotMid: r.midY, foldH: f))
             }
             return CGPoint(x: size.width / 2, y: (lyricY + f - Self.foldStripH) / 2)
@@ -120,7 +134,7 @@ struct LidGeometry: Equatable {
         if let f = foldH {
             // 封面流播放态：只能用两侧专辑之间那条空档，字不压到封面上
             let w = flowLyric ? FoldFlowLayout.lyricSlot(width: size.width, foldH: f).width : size.width - 56
-            return LyricMetrics.fit(text, font: font, maxSize: 44, width: w)
+            return LyricMetrics.fit(text, font: font, maxSize: 44 * LyricScale.k, width: w)
         }
         return LyricMetrics.fit(text, font: font, maxSize: Self.maxFont, width: lyricWidth)
     }
@@ -301,6 +315,7 @@ struct ScrollLid: View {
 
 struct LyricLid: View {
     @ObservedObject var player: SongPlayer
+    @ObservedObject private var dockPanel = DockPanelState.shared
     @Binding var state: LidState
     let size: CGSize
     let font: String
@@ -312,12 +327,12 @@ struct LyricLid: View {
     /// 展开时捞出来的 CD 架：直接用半折叠这整块上半屏，样式固定封面流
     var forceFlow = false
     @AppStorage("lyricInk") private var inkOn = true
-    @AppStorage("foldCover") private var foldCoverStored: FoldCoverStyle = .whole
+    @AppStorage("foldCover") private var foldCoverStored: FoldCoverStyle = .flow
     private var foldCover: FoldCoverStyle {
         get { forceFlow ? .flow : foldCoverStored }
         nonmutating set { if !forceFlow { foldCoverStored = newValue } }
     }
-    @AppStorage("lyricHalo") private var foldLyricHalo = true
+    @AppStorage("lyricHalo") private var foldLyricHalo = false
     @State private var screenRadius: CGFloat = 55
     @State private var foldNotice: FoldNotice?
     /// 半折叠左右滑换封面：封面卡片跟手的水平位移（0 = 静止）
@@ -337,6 +352,7 @@ struct LyricLid: View {
     @State private var flowTurns: CGFloat = 0
     /// 封面流这一把拖动归哪种（方向锁定时定下来，nil = 还没定）
     @State private var flowIntent: FoldFlowModeRules.DragIntent?
+    @State private var stageID = UUID()
     /// 浏览态往下按中间那张：手指往下走了多少（pt）
     @State private var flowDropY: CGFloat = 0
     /// 回播放态时光标不在正在放的那首：先按「还停在光标那张」摆，再弹回正在放的那首（几张）
@@ -364,33 +380,33 @@ struct LyricLid: View {
             .path(in: geo.rect)
         // 封面流：只显示当前这一句（滚动模板会带出前后句，这里固定用逐字那套）
         let template = LyricTemplates.find(flowStage ? "karaoke" : templateID)
-        let hideLyric = flowStage && flowMode.browsing
+        let hideLyric = flowStage && ((flowMode.browsing && !(FoldFlowLayout.mirror && FoldFlowLayout.stage)) || (forceFlow && !FoldFlowLayout.stage && FoldFlowLayout.mirror))
         // 封面流翻到背面看信息时，歌词让一让
         let flowBack = foldH != nil && foldCover == .flow && Int(flowTurns) % 2 == 1
         ZStack(alignment: .topLeading) {
-            TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !player.animating)) { tl in
+            // 当前句 + 后两句共用一个时间轴（原来两个各自 30 帧刷，主线程白算一份）
+            // currentTime 不是 @Published，要跟着时间轴刷，不然后两句会停在旧的
+            // 字被藏起来（浏览专辑 / 鱼池专辑架）时停刷，不然看不见的歌词照样每秒画 30 遍
+            // 面板展开时歌词大半被盖住：降到 15 帧（玻璃身后的画面每动一帧，整块玻璃就要重采样一次）
+            TimelineView(.animation(minimumInterval: dockPanel.open ? 1.0 / 15 : 1.0 / 30, paused: !player.animating || hideLyric)) { tl in
                 let _ = tl.date
                 let t = player.currentTime
-                template.render(.make(lines: flowStage ? flowMode.hush.apply(player.lines, t: t) : player.lines,
-                                      t: t, geo: geo, font: font))
+                let hushed = flowStage ? flowMode.hush.apply(player.lines, t: t) : player.lines
+                ZStack(alignment: .topLeading) {
+                    template.render(.make(lines: hushed, t: t, geo: geo, font: font))
+                        // 没有衬底：字加一圈暗影，压在卵石上也看得清
+                        .shadow(color: .black.opacity(0.75), radius: 3, y: 1)
+                        .environment(\.lyricInk, inkOn ? CoverInk.ink(for: player.cover) : nil)
+                    if foldH != nil {
+                        // 封面流：播放态信息条不显示，空出来的地方排后两句；浏览态歌词掉进水里了，后两句也藏
+                        FoldNextLines(player: player, geo: geo, font: font, t: t, lines: flowStage ? hushed : nil)
+                    }
+                }
             }
             // 浏览态：歌词掉进水里了（落字层在画），这里不再显示
             .opacity(hideLyric ? 0 : 1)
             .animation(.easeOut(duration: 0.2), value: hideLyric)
-            // 没有衬底：字加一圈暗影，压在卵石上也看得清
-            .shadow(color: .black.opacity(0.75), radius: 3, y: 1)
-            .environment(\.lyricInk, inkOn ? CoverInk.ink(for: player.cover) : nil)
             if foldH != nil {
-                // currentTime 不是 @Published，要跟着时间轴刷，不然后两句会停在旧的
-                // 封面流：播放态信息条不显示，空出来的地方排后两句；浏览态歌词掉进水里了，后两句也藏
-                TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !player.animating)) { tl in
-                    let _ = tl.date
-                    let t = player.currentTime
-                    FoldNextLines(player: player, geo: geo, font: font, t: t,
-                                  lines: flowStage ? flowMode.hush.apply(player.lines, t: t) : nil)
-                }
-                .opacity(hideLyric ? 0 : 1)
-                .animation(.easeOut(duration: 0.2), value: hideLyric)
                 if player.lines.isEmpty && !hideLyric {
                     Text("暂无歌词").font(.custom(font, size: 28)).foregroundStyle(.white.opacity(0.75))
                         .legibleHalo(Text("暂无歌词").font(.custom(font, size: 28)), size: 28)
@@ -408,7 +424,9 @@ struct LyricLid: View {
         .background {
             if foldH != nil {
                 FoldCoverPager(url: player.cover, size: geo.rect.size, style: foldCover, dx: foldSwipeX, side: foldSwipeSide,
-                               flow: flowState(geo))
+                               flow: flowState(geo),
+                               // 直板机鱼池选专辑：不要底板，专辑直接浮在鱼池上
+                               bare: forceFlow && FoldFlowLayout.mirror && !FoldFlowLayout.stage)
             }
         }
         .overlay {
@@ -446,12 +464,18 @@ struct LyricLid: View {
             flowMode.songChanged()
         }
         .onChange(of: flowStage, initial: true) { _, on in
-            flowMode.setStage(on)
+            // 半折叠：滑到哪停哪；听歌模式：停手 6 秒回到正在放的那首（一直停在浏览态 = 歌词被静音、不显示）
+            flowMode.keepBrowse = !forceFlow
+            flowMode.setStage(on, id: stageID)
             flowIntent = nil
             flowDropY = 0
             flowRecenter = 0
         }
-        .onDisappear { flowMode.setStage(false) }
+        .onAppear {
+            // 布局闪断重建回来：还在浏览就接着停在原来那张
+            if flowStage { flowMode.keepBrowse = !forceFlow; flowMode.setStage(true, id: stageID) }
+        }
+        .onDisappear { flowMode.setStage(false, id: stageID) }
         .onChange(of: flowMode.phase) { old, new in
             // 停手 6 秒 / 点空白退回播放态：光标那张先留在中间，再弹回正在放的那首（不瞬移）
             guard old == .browsing, new == .playing, !player.queue.isEmpty else { return }
@@ -486,12 +510,6 @@ struct LyricLid: View {
             }
         }
         .gesture(foldInteraction, isEnabled: foldH != nil)
-        // 展开态（非半折叠）：不再下拉 / 点按拉开详情（详情已删掉），点一下只切字体背景
-        .onTapGesture {
-            guard foldH == nil else { return }
-            foldLyricHalo.toggle()
-            showFoldNotice(foldLyricHalo ? "字体背景 开" : "字体背景 关")
-        }
         .onAppear { closeLidDetails() }
         .onChange(of: state.open) { _, _ in closeLidDetails() }
         .background(ScreenCornerReader(radius: $screenRadius).allowsHitTesting(false))
@@ -500,7 +518,7 @@ struct LyricLid: View {
         .accessibilityHint(foldH == nil ? "点按切换字体背景"
                            : foldCover == .flow ? (flowMode.browsing
                                ? "左右滑挑歌，在中间那张上往下滑播放这首，点中间那张翻面，点空白处返回"
-                               : "在封面上左右滑浏览专辑；在底部信息条上左右滑切换封面样式")
+                               : "在封面上左右滑浏览专辑")
                            : "左右滑切换封面，点按切换字体背景")
     }
 
@@ -539,17 +557,20 @@ struct LyricLid: View {
                         let eased = p * p * (3 - 2 * p)
                         flowStack = max(base * (1 - eased), base + (1 - base) * eased)
                         flowDragX = dx; flowMode.touch()
+                    case .dropDrag? where mirrorStage:
+                        flowMode.touch()
                     case .dropDrag?:
                         // 拉过「能掉下去」那条线时轻震一下：手里有数，松手就进水
                         let was = flowDropY >= FoldFlowModeRules.dropDistance
-                        flowDropY = max(0, dy)
+                        flowDropY = max(0, dy * dropSign)
                         if !was && flowDropY >= FoldFlowModeRules.dropDistance { FoldFlowHaptics.shared.notch() }
                         flowMode.touch()
                     default: break
                     }
                     return
                 }
-                guard foldSwipeAxis == true else { return }
+                // 封面样式只剩封面流：信息条上横滑不再翻样式
+                guard foldSwipeAxis == true, FoldCoverStyle.allCases.count > 1 else { return }
                 if dx != 0 { foldSwipeSide = dx < 0 ? 1 : -1 }
                 foldSwipeX = dx
             }
@@ -563,6 +584,8 @@ struct LyricLid: View {
                     // 封面流：浏览态点中间那张 = 直接播放它，点空白处 = 回播放态
                     if foldCover == .flow, let f = foldH {
                         let onCenter = FoldFlowLayout.centerRect(FoldFlowLayout.geometry(width: size.width, foldH: f)).contains(tap.location)
+                        // 直板机听歌模式：点中间那张——正在放的就暂停 / 继续（黑胶收回一半 / 伸出），别的就换过去播
+                        if mirrorStage, onCenter { vinylPlay(toggle: true); return }
                         switch FoldFlowModeRules.tap(phase: flowMode.phase, onCenter: onCenter) {
                         case .flip: turnFlow(); flowMode.touch(); return
                         case .play: playFlowCenter(); return
@@ -570,13 +593,14 @@ struct LyricLid: View {
                         case .toggleHalo: break
                         }
                     }
-                    foldLyricHalo.toggle()
-                    showFoldNotice(foldLyricHalo ? "字体背景 开" : "字体背景 关")
+                    // 点空白不再切字体背景（只在 设置 › 歌词 里开关）
                 }
             }
     }
 
     /// 封面流占的那块（底下是「正在播放」信息条，那里左右滑换样式）
+    /// 镜像（直板机）：往上滑落水
+    private var dropSign: CGFloat { FoldFlowLayout.mirror ? -1 : 1 }
     private var flowAreaBottom: CGFloat { (foldH ?? 0) - LidGeometry.foldStripH }
 
     /// 半折叠上半屏正在显示封面流
@@ -597,7 +621,10 @@ struct LyricLid: View {
             FoldFlowLayout.centerRect(FoldFlowLayout.geometry(width: size.width, foldH: $0)).insetBy(dx: -12, dy: -12)
                 .contains(v.startLocation)
         } ?? false
-        return FoldFlowModeRules.intent(phase: flowMode.phase, horizontal: abs(dx) > abs(dy), down: dy > 0,
+        // 直板机听歌模式：播放态也能在中间那张上往上滑播放
+        // 听歌模式：中间那张上下滑都是播放
+        if mirrorStage, onCenter, abs(dy) > abs(dx) { return .dropDrag }
+        return FoldFlowModeRules.intent(phase: flowMode.phase, horizontal: abs(dx) > abs(dy), down: dy * dropSign > 0,
                                         inFlow: true, onCenter: onCenter)
     }
 
@@ -636,8 +663,12 @@ struct LyricLid: View {
             if flowDragX != 0 { snapBackFlowSwipe() }
             if flowDropY != 0 { snapBackFlowDrop() }
             return
+        case .dropDrag where mirrorStage:
+            // 直板机听歌模式：在专辑上往上滑 = 播放（盒子不动，黑胶伸出来）
+            if abs(dy) > 40, abs(dy) > abs(dx) * 1.2 { vinylPlay(toggle: false) }
+            return
         case .dropDrag:
-            endFlowDrop(dx: dx, dy: dy, predictedDy: drag.predictedEndTranslation.height)
+            endFlowDrop(dx: dx, dy: dy * dropSign, predictedDy: drag.predictedEndTranslation.height * dropSign)
             return
         case .enterBrowse, .browse:
             break
@@ -671,10 +702,44 @@ struct LyricLid: View {
         driveFlowStack(to: 0, recenter: true)
     }
 
+    /// 听歌模式：点 / 滑中间那张只放歌，盒子不动，黑胶伸出来（直板机专辑在下往上滑，Duo 专辑在上往下滑）
+    private var mirrorStage: Bool { FoldFlowLayout.stage && forceFlow }
+
+    /// 直板机听歌模式播放：盒子不动，换歌 / 续播交给黑胶伸出来表示。toggle = 点的是正在放那张就暂停 / 继续
+    private func vinylPlay(toggle: Bool) {
+        let target = FoldFlowModeRules.playTarget(cursor: flowMode.browsing ? flowMode.cursor : player.index,
+                                                  playing: player.index, count: player.queue.count)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        // 暂停 / 继续不关动画：黑胶跟着升起 / 缩回
+        if target == nil {
+            withAnimation(.spring(response: 0.5, dampingFraction: 0.8)) {
+                if toggle { player.toggle() } else if !player.isPlaying { player.play() }
+            }
+        }
+        var t = Transaction()
+        t.disablesAnimations = true
+        withTransaction(t) {
+            if let target { player.jump(to: target) }
+            flowMode.exitBrowse(animated: false)
+        }
+    }
+
     /// 点中间那张：回播放态并播它（就是那首正在放的就只续播）
     private func playFlowCenter() {
         let target = FoldFlowModeRules.playTarget(cursor: flowMode.cursor, playing: player.index, count: player.queue.count)
         // 半折叠：照旧带动画退浏览（两侧让开、中间沉下去那一下要留着）
+        // 鱼池专辑架（点水底封面弹出来那个）：先换歌让黑胶伸出来，伸完（约 0.5 秒）再停 1 秒才沉回去
+        if forceFlow && !FoldFlowLayout.stage {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            withAnimation(.spring(response: 0.5, dampingFraction: 0.8)) {
+                if let target { player.jump(to: target) } else if !player.isPlaying { player.play() }
+            }
+            flowMode.touch()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                if flowMode.browsing { flowMode.exitBrowse() }
+            }
+            return
+        }
         guard FoldFlowLayout.stage else {
             flowMode.exitBrowse()
             if let target { player.jump(to: target) } else if !player.isPlaying { player.play() }
@@ -806,7 +871,7 @@ struct LyricLid: View {
         let dx = drag.translation.width, dy = drag.translation.height
         let horizontal = foldSwipeAxis ?? (abs(dx) > abs(dy))
         foldSwipeAxis = nil
-        guard !foldSwipeBusy else { return }
+        guard !foldSwipeBusy, FoldCoverStyle.allCases.count > 1 else { return }
         if reduceMotion {
             // 减少动态效果：不跟手、不位移，过了 40pt 就交叉淡入到下一张
             guard horizontal, abs(dx) > 40 else { return }
@@ -1005,6 +1070,16 @@ final class LidDropper {
     }
 
     static let fallDur = 1.0
+    /// 鱼池中间歌词：字从这一行掉下去（nil = 顶部盖板那套，按 LidGeometry 算）
+    struct Anchor: Equatable {
+        /// 当前句中心
+        let center: CGPoint
+        /// 一句的字号（跟中间歌词显示的一致）
+        let size: @Sendable (String) -> CGFloat
+        static func == (a: Anchor, b: Anchor) -> Bool { a.center == b.center }
+    }
+    var anchor: Anchor?
+    private var cacheAnchor: Anchor?
     static func stagger(_ n: Int) -> Double { min(0.06, 0.45 / Double(max(n, 1))) }
 
     private var cache: [Int: [Drop]] = [:]
@@ -1023,7 +1098,7 @@ final class LidDropper {
 
     private func frameItems(t: Double, lines: [LyricLine], geo: LidGeometry, pond: CGRect, font: String,
                             controller: PondController) -> [Item] {
-        if cacheGeo != geo { cache.removeAll(); cacheGeo = geo }
+        if cacheGeo != geo || cacheAnchor != anchor { cache.removeAll(); cacheGeo = geo; cacheAnchor = anchor }
         // 拖进度 / 换歌：已经过去的句子算落过了，不补放
         if abs(t - lastT) > 1.0 {
             landed.removeAll()
@@ -1060,10 +1135,12 @@ final class LidDropper {
     }
 
     private func layout(_ l: LyricLine, _ geo: LidGeometry, _ pond: CGRect, _ font: String) -> [Drop] {
-        let size = geo.fontSize(l.text, font: font)
+        let size = anchor.map { $0.size(l.text) } ?? geo.fontSize(l.text, font: font)
+        let focus = anchor?.center ?? geo.focus
+        let floorY = anchor.map { $0.center.y + size } ?? geo.rect.maxY
         let ws = LyricMetrics.widths(l.text, font: font, size: size)
         let total = ws.reduce(0, +)
-        var x = geo.focus.x - total / 2
+        var x = focus.x - total / 2
         var out: [Drop] = []
         let chars = Array(l.text).map(String.init)
         let visible = chars.filter { $0 != " " }.count
@@ -1071,9 +1148,9 @@ final class LidDropper {
         for (i, c) in chars.enumerated() {
             defer { x += ws[i] }
             if c == " " { continue }
-            let home = CGPoint(x: x + ws[i] / 2, y: geo.focus.y)
+            let home = CGPoint(x: x + ws[i] / 2, y: focus.y)
             var land = CGPoint(x: home.x + (CGFloat(hash01(l.id, i, 1)) - 0.5) * 40,
-                               y: geo.rect.maxY + 50 + CGFloat(hash01(l.id, i, 2)) * pond.height * 0.28)
+                               y: floorY + 50 + CGFloat(hash01(l.id, i, 2)) * pond.height * 0.28)
             land.x = min(max(land.x, pond.minX + 24), pond.maxX - 24)
             land.y = min(max(land.y, pond.minY + 24), pond.maxY - 120)
             out.append(Drop(key: l.id * 1000 + i, ch: c, size: size, home: home, land: land,
@@ -1103,10 +1180,11 @@ struct LidDropCanvas: View {
     let pond: CGRect
     let font: String
     @AppStorage("lyricInk") private var inkOn = true
+    @ObservedObject private var dockPanel = DockPanelState.shared
 
     var body: some View {
-        // 有字在往下掉才 60 帧，平时 30 帧（这层只是算落字时机，空着也每帧触发整套界面刷新）
-        TimelineView(.animation(minimumInterval: dropper.busy ? 1.0 / 60 : 1.0 / 30, paused: !player.animating)) { tl in
+        // 有字在往下掉才 60 帧，平时 30 帧（这层只是算落字时机，空着也每帧触发整套界面刷新）；面板展开 15 帧
+        TimelineView(.animation(minimumInterval: dockPanel.open ? 1.0 / 15 : dropper.busy ? 1.0 / 60 : 1.0 / 30, paused: !player.animating)) { tl in
             let _ = tl.date
             let ink = inkOn ? CoverInk.ink(for: player.cover) : nil
             Canvas { ctx, _ in
@@ -1216,18 +1294,12 @@ private struct FoldNextLine: View {
 /// 半折叠：整张封面自动裁剪铺满上半屏；上下压一层渐暗，歌词和底部信息条压在上面读得清
 /// 半折叠上半屏的封面铺法
 enum FoldCoverStyle: String, CaseIterable, Identifiable {
-    case whole, fill, flow, blur
+    // 只保留封面流（完整封面 / 铺满裁剪 / 完全虚化已删；老用户存的旧值读不出来，自动落到封面流）
+    case flow
     var id: String { rawValue }
-    var name: String {
-        switch self {
-        case .whole: "完整封面"
-        case .fill: "铺满裁剪"
-        case .flow: "封面流"
-        case .blur: "完全虚化"
-        }
-    }
+    var name: String { "封面流" }
     /// 上半屏看得见封面的样式：在下半屏水面投倒影
-    var castsReflection: Bool { self != .blur }
+    var castsReflection: Bool { true }
 }
 
 /// 半折叠上半屏的上下渐暗：歌词和底部信息条压在上面读得清
@@ -1254,7 +1326,9 @@ enum FoldCoverImageCache {
         let key = url.path as NSString
         if let hit = cache.object(forKey: key) { return hit }
         guard let raw = UIImage(contentsOfFile: url.path) else { return nil }
-        let img = raw.preparingForDisplay() ?? raw
+        // 原图常是 1500~3000 的大 PNG：按屏上最大显示尺寸缩一次再缓存，解码和内存都省
+        let edge = CoverHD.decodeEdge(900)
+        let img = (max(raw.size.width, raw.size.height) * raw.scale > edge ? raw.preparingThumbnail(of: CGSize(width: edge, height: edge)) : raw.preparingForDisplay()) ?? raw
         cache.setObject(img, forKey: key)
         return img
     }
@@ -1276,6 +1350,8 @@ struct FoldCoverPager: View {
     var flow: FoldFlowState? = nil
     /// 卡与卡之间的缝
     static let gap: CGFloat = 14
+    /// 只画专辑，不画底色
+    var bare = false
     /// 移动中的卡片圆角：与面板玻璃卡同一档（22pt continuous）
     static let cornerRadius: CGFloat = 22
 
@@ -1306,6 +1382,9 @@ struct FoldCoverPager: View {
         let travel = size.width + Self.gap
         let fromRest = min(abs(dx), max(0, travel - abs(dx)))
         let radius = Self.cornerRadius * min(1, fromRest / 40)
+        if bare, let flow {
+            FoldCoverFlow(state: flow, size: size, foldH: size.height, bare: true)
+        } else {
         ZStack {
             Color.black
             ForEach(cards) { card in
@@ -1325,6 +1404,7 @@ struct FoldCoverPager: View {
         }
         .frame(width: size.width, height: size.height)
         .clipped()
+        }
     }
 }
 
@@ -1357,36 +1437,16 @@ struct FoldCoverFill: View {
     private func foldArtwork(_ img: UIImage) -> some View {
         ZStack {
             switch style {
-            case .fill:
-                // 整张封面裁剪铺满
-                Image(uiImage: img).resizable().scaledToFill()
-                    .frame(width: size.width, height: size.height)
-                    .clipped()
-            case .blur, .flow:
-                // 只要封面的颜色，看不出图（封面流的底色也是它；卡片分页里封面流那张用它当过渡）
+            case .flow:
+                // 只要封面的颜色，看不出图（封面流的底色）
                 Image(uiImage: img).resizable().scaledToFill()
                     .frame(width: size.width, height: size.height)
                     .blur(radius: 60, opaque: true)
                     .clipped()
                 Color.black.opacity(0.22)
-            case .whole:
-                // 底层：同一张封面放大铺满 + 重虚化 = 边缘延展
-                Image(uiImage: img).resizable().scaledToFill()
-                    .frame(width: size.width, height: size.height)
-                    .blur(radius: 40, opaque: true)
-                    .clipped()
-                Color.black.opacity(0.18)
-                // 上层：完整封面不裁，四边羽化融进延展的底色
-                Image(uiImage: img).resizable().scaledToFit()
-                    .frame(width: size.width, height: size.height)
-                    .mask {
-                        let side = min(size.width, size.height)
-                        RoundedRectangle(cornerRadius: side * 0.06)
-                            .frame(width: side - 36, height: side - 36)
-                            .blur(radius: 18)
-                    }
             }
         }
         .frame(width: size.width, height: size.height)
     }
 }
+

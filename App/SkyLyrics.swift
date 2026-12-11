@@ -149,7 +149,7 @@ final class SkyLyrics {
         }
         let totalEm = factors.reduce(0, +) * 1.04
         let avail = st.sky.width * 0.86
-        let maxB: CGFloat = st.fold ? 70 : 74
+        let maxB: CGFloat = (st.fold ? 70 : 74) * LyricScale.k
         let B = min(maxB, avail / max(totalEm, 1))
         let cy = st.fold ? st.sky.midY + 6 : st.pond.minY + st.pond.height * 0.30
         var x = st.sky.midX - totalEm * B / 2

@@ -170,6 +170,10 @@ private struct AggArtistHome: View {
     @State private var loadingMore = false
     @State private var area: Int?
     @State private var sex: Int?
+    @ObservedObject private var mine = YDAggMine.shared
+    /// 聚合热门默认只露 9 个（3 行），点「全部」再展开
+    @State private var artistHotAll = false
+    @State private var artistOftenOpening: String?
 
     private var isAggregate: Bool { scope.isEmpty }
     private var followed: [YDAggArtistItem] {
@@ -179,9 +183,11 @@ private struct AggArtistHome: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             followedBlock
+            if isAggregate { oftenBlock }
             hotBlock
         }
         .task { await reload() }
+        .task { if isAggregate { await mine.refresh() } }
     }
 
     // MARK: 我关注的
@@ -209,6 +215,63 @@ private struct AggArtistHome: View {
         }
     }
 
+    // MARK: 常听（按本机最近播放统计）
+
+    /// 最近播放里出现最多的歌手（多人合唱拆开算），取前 10。
+    private var artistOften: [(name: String, count: Int, cover: URL?)] {
+        var count: [String: Int] = [:], cover: [String: URL] = [:], order: [String] = []
+        for song in mine.recent {
+            let names = song.artist.split(whereSeparator: { "/、,，&".contains($0) })
+                .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            for n in Set(names) {
+                if count[n] == nil { order.append(n) }
+                count[n, default: 0] += 1
+                if cover[n] == nil, let u = song.coverURL { cover[n] = u }
+            }
+        }
+        // 次数多的在前；一样多时最近听的在前（order 本身按最近播放排）
+        return order.enumerated().sorted { a, b in
+            let ca = count[a.element] ?? 0, cb = count[b.element] ?? 0
+            return ca != cb ? ca > cb : a.offset < b.offset
+        }.prefix(10).map { ($0.element, count[$0.element] ?? 0, cover[$0.element]) }
+    }
+
+    @ViewBuilder private var oftenBlock: some View {
+        let list = artistOften
+        if !list.isEmpty {
+            SectionHeader(title: "常听")
+            ScrollView(.horizontal) {
+                LazyHStack(alignment: .top, spacing: 12) {
+                    ForEach(list, id: \.name) { a in
+                        Button { openOften(a.name) } label: {
+                            VStack(spacing: 6) {
+                                CoverThumb(url: a.cover, size: 64, round: true)
+                                    .overlay { if artistOftenOpening == a.name { ProgressView().tint(.white) } }
+                                Text(a.name).font(.system(size: 12.5, weight: .medium)).lineLimit(1).frame(width: 74)
+                                Text("\(a.count) 首").font(.system(size: 11)).foregroundStyle(.white.opacity(0.5))
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+            .scrollIndicators(.hidden)
+        }
+    }
+
+    /// 常听只有名字：点开时按名字聚合搜一次，同名优先
+    private func openOften(_ name: String) {
+        guard artistOftenOpening == nil else { return }
+        artistOftenOpening = name
+        Task {
+            defer { artistOftenOpening = nil }
+            guard let found = try? await bridge.searchArtistsMerged(name, limit: 10),
+                  let hit = found.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) ?? found.first else { return }
+            open(hit)
+        }
+    }
+
     // MARK: 热门歌手
 
     @ViewBuilder private var hotBlock: some View {
@@ -217,7 +280,9 @@ private struct AggArtistHome: View {
             Text("\(core.name(scope))没有热门歌手榜接口，在上面搜歌手，或看你关注的。")
                 .font(.footnote).foregroundStyle(.white.opacity(0.6))
         } else {
-            SectionHeader(title: isAggregate ? "热门歌手 · 网易云 / QQ / 酷狗" : "热门歌手")
+            SectionHeader(title: "热门歌手",
+                          action: isAggregate && hot.count > 9 ? (artistHotAll ? "收起" : "全部 \(hot.count)") : nil,
+                          onAction: { withAnimation(.snappy) { artistHotAll.toggle() } })
             if !isAggregate { filterBar }
             if hot.isEmpty {
                 Text(hotStatus).font(.footnote).foregroundStyle(.white.opacity(0.6))
@@ -225,7 +290,8 @@ private struct AggArtistHome: View {
                 if isAggregate, !hotStatus.isEmpty {
                     Text(hotStatus).font(.caption).foregroundStyle(.red.opacity(0.85)).padding(.bottom, 6)
                 }
-                AggArtistGrid(items: hot, showDots: isAggregate, open: open, onLast: loadMore)
+                AggArtistGrid(items: isAggregate && !artistHotAll ? Array(hot.prefix(9)) : hot,
+                              columns: isAggregate ? 3 : nil, showDots: isAggregate, open: open, onLast: loadMore)
                 if loadingMore { ProgressView().frame(maxWidth: .infinity).padding(.vertical, 10) }
             }
         }
@@ -300,12 +366,16 @@ private struct AggArtistHome: View {
 
 struct AggArtistGrid: View {
     let items: [YDAggArtistItem]
+    /// 固定列数（聚合热门 3 列整齐）；nil = 按宽度自适应
+    var columns: Int? = nil
     var showDots = false
     let open: (YDAggArtistItem) -> Void
     var onLast: (() -> Void)?
 
     var body: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 86), spacing: 12)], spacing: 16) {
+        let cols = columns.map { Array(repeating: GridItem(.flexible(), spacing: 12), count: $0) }
+            ?? [GridItem(.adaptive(minimum: 86), spacing: 12)]
+        LazyVGrid(columns: cols, spacing: 16) {
             ForEach(items) { a in
                 Button { open(a) } label: { AggArtistBubble(item: a, size: 72, dots: showDots ? a.platforms : []) }
                     .buttonStyle(.plain)

@@ -103,6 +103,10 @@ public final class YDLanLogin: ObservableObject {
 
     /// 正在等系统起名（设备名拿不到时）：收到系统名后换成「音多-手机名」。
     private var probingName = false
+    /// 局域网广播（Bonjour）被系统拒绝过：之后只开监听不广播，电脑按页面上的 IP 地址手动访问。
+    /// 套壳运行的环境（如 LiveContainer）用的是宿主 App 的 Info.plist，里面没有 `_yinduo-login._tcp`，
+    /// 注册广播会报 DNS-SD NoAuth（-65555），整个监听跟着失败。
+    private var bonjourDenied = false
 
     private func openListener(port wanted: NWEndpoint.Port? = NWEndpoint.Port(rawValue: YDLanProtocol.defaultPort)) {
         closeListener()
@@ -122,7 +126,7 @@ public final class YDLanLogin: ObservableObject {
         // 设备名是通用型号（iOS 16+ 没有设备名权限）时先让系统起名（即手机名），收到后再换成「音多-手机名」。
         let device = Self.deviceName
         probingName = device == nil
-        made.service = Self.service(device: device)
+        if bonjourDenied { probingName = false } else { made.service = Self.service(device: device) }
         made.stateUpdateHandler = { [weak self] state in
             Task { @MainActor in self?.listenerChanged(state, gen: gen, triedDefault: wanted != nil) }
         }
@@ -150,6 +154,13 @@ public final class YDLanLogin: ObservableObject {
         case .failed(let error):
             if triedDefault, case .posix(let code) = error, code == .EADDRINUSE {
                 openListener(port: nil)   // 8899 被占：交给系统随机分配，以 Bonjour 公布的端口为准
+                return
+            }
+            if !bonjourDenied, case .dns = error {
+                // 广播没权限（NoAuth 等）：去掉广播重开监听，只靠 IP 地址访问
+                bonjourDenied = true
+                openListener()
+                notice = "当前运行环境不允许局域网广播，电脑请直接在浏览器输入上方地址"
                 return
             }
             closeListener()

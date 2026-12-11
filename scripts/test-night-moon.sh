@@ -18,7 +18,7 @@ swiftc -O -o "$work/check" "$work/SleepCore.swift" "$work/main.swift"
 # 静态：月亮按时段显示、设置项改成开始时间
 grep -q 'SleepClock.isNight(minute: SleepClock.minuteOfDay(ctx.date), start: sleepStartMinute)' App/MusicDock.swift || { echo "✗ sleepMoon 没按时段判断"; exit 1; }
 grep -q 'TimelineView(.everyMinute)' App/MusicDock.swift || { echo "✗ sleepMoon 没每分钟刷新"; exit 1; }
-grep -q 'DatePicker("夜晚模式开始时间"' App/PondPicker.swift || { echo "✗ 设置里缺夜晚模式开始时间"; exit 1; }
+grep -q 'SleepClock.defaultStartMinute' App/SleepMode.swift || { echo "✗ 夜晚开始时间缺默认值（设置里已不露）"; exit 1; }
 ! grep -q '23 点后提示进入' App/PondPicker.swift || { echo "✗ 旧开关还在"; exit 1; }
 ! grep -q 'hour >= 23' App/SleepMode.swift || { echo "✗ SleepMode 还写死 23 点"; exit 1; }
 # 静态：前台不息屏的各个落点

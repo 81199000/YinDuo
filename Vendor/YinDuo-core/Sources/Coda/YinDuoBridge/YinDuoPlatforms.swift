@@ -345,3 +345,83 @@ public final class YDPlatforms: ObservableObject {
         return hit
     }
 }
+
+// MARK: 评论：各家自己的评论接口（读评论不要求登录）
+extension YDPlatforms {
+    /// 这一首在平台 raw 上的评论（song 必须已经是该平台的版本，见 YDAggSource.match）。
+    func comments(_ song: YDSong, on raw: String, latest: Bool, offset: Int, limit: Int) async throws -> (items: [YDComment], total: Int, more: Bool) {
+        let p = try Self.provider(raw)
+        guard let ps = try track(song).platformSong else { throw MusicProviderError.missingTrack }
+        func map(_ list: [ProviderSongComment]) -> [YDComment] {
+            list.map { YDComment(id: $0.id, nickname: $0.nickname, avatarURL: $0.avatarURL, content: $0.content, likeCount: $0.likedCount, date: $0.time) }
+        }
+        switch p {
+        case .netease:
+            let client = UnblockSessionPool.shared.neteaseClient()
+            let rid = "R_SO_4_\(ps.id)"
+            let path = latest ? "/v1/resource/comments/\(rid)" : "/v1/resource/hotcomments/\(rid)"
+            let data = try await client.weapi(path, ["rid": ps.id, "offset": offset, "limit": limit, "beforeTime": 0])
+            let page = try client.decoded(SongCommentsPage.self, from: data)
+            let list = latest || page.hotComments.isEmpty ? page.comments : page.hotComments
+            let items = list.map { YDComment(id: $0.commentId, nickname: $0.user.nickname, avatarURL: $0.user.avatarUrl.flatMap(URL.init(string:)),
+                                             content: $0.content, likeCount: $0.likedCount, date: $0.date) }
+            return (items, page.total ?? items.count, page.more ?? page.hasMore ?? false)
+        case .qq:
+            let size = min(limit, 25)
+            let api = UnblockSessionPool.shared.qqAPI()
+            var sid = ps.id
+            if sid <= 0 || sid > 4_000_000_000, let mid = ps.qqMid, !mid.isEmpty { sid = try await api.songID(mid: mid) }
+            let page = try await api.comments(songID: sid, limit: size, pagenum: offset / size)
+            let items = map(page.comments)
+            return (items, page.total, !items.isEmpty && offset + items.count < page.total)
+        case .kugou:
+            let page = try await UnblockSessionPool.shared.kugouAPI().comments(mixSongID: ps.kugouAlbumAudioId ?? "", hash: ps.kugouHash,
+                                                                               page: offset / max(1, limit) + 1, limit: limit)
+            let items = map(page.comments)
+            return (items, page.total, !items.isEmpty && offset + items.count < page.total)
+        case .bodian:
+            guard let id = ps.bodian?.musicID else { throw MusicProviderError.missingTrack }
+            let page = try await bodian().comments(musicID: id, sort: latest ? .latest : .hot, page: offset / BodianMusicAPI.commentPageSize + 1)
+            let items = page.comments.map { YDComment(id: $0.id, nickname: $0.nickname, avatarURL: $0.avatarURL, content: $0.content, likeCount: $0.likedCount, date: $0.time) }
+            return (items, page.total, page.more)
+        case .qishui: throw YDPlatformError.unsupported
+        }
+    }
+}
+
+// MARK: 胶囊上的数字（非汽水的歌）：评论数、是否已收藏、分享链接
+extension YDPlatforms {
+    /// 各家公开接口给得出来的就填：评论数（评论接口的 total）、我是否收藏过（已同步的「我喜欢」）、网页分享链接。
+    /// 收藏数：网易云、QQ 有公开接口；转发数各家不公开，留 0（胶囊只显示图标）。
+    public func trackInfo(_ song: YDSong) async -> YDTrackInfo {
+        var info = YDTrackInfo()
+        guard let p = try? Self.provider(song.provider), let t = try? track(song), let ps = t.platformSong else { return info }
+        switch p {
+        case .netease: info.shareURL = URL(string: "https://music.163.com/song?id=\(ps.id)")
+        case .qq: info.shareURL = ps.qqMid.flatMap { URL(string: "https://y.qq.com/n/ryqq/songDetail/\($0)") }
+        case .kugou: info.shareURL = ps.kugouHash.flatMap { URL(string: "https://www.kugou.com/song/#hash=\($0)") }
+        default: break
+        }
+        info.liked = AggregateMode.shared.likedIDs(of: p).contains(t.id)
+        // 收藏（红心）人数：网易云、QQ 有公开接口；酷狗、波点没有
+        switch p {
+        case .netease:
+            if let url = URL(string: "https://music.163.com/api/song/red/count?songId=\(ps.id)"),
+               let (data, _) = try? await URLSession.shared.data(for: { var r = URLRequest(url: url); r.setValue("https://music.163.com/", forHTTPHeaderField: "Referer"); return r }()),
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let count = (json["data"] as? [String: Any])?["count"] as? Int {
+                info.likeCount = count
+            }
+        case .qq:
+            let api = UnblockSessionPool.shared.qqAPI()
+            var sid = ps.id
+            if sid <= 0 || sid > 4_000_000_000, let mid = ps.qqMid, !mid.isEmpty { sid = (try? await api.songID(mid: mid)) ?? 0 }
+            if sid > 0, let n = try? await api.fansCount(songID: sid) { info.likeCount = n }
+        default: break
+        }
+        if let page = try? await comments(song, on: song.provider, latest: true, offset: 0, limit: 1) {
+            info.commentCount = page.total
+        }
+        return info
+    }
+}
