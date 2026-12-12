@@ -1,4 +1,3 @@
-import CodaCore
 import SwiftUI
 
 /// 反馈中心在音多里的配置：名称 / 颜色 / 日志（FCFeedback.swift 是几个 App 共用的，别在那里写 App 专属的东西）
@@ -29,7 +28,7 @@ enum FCFeedbackApp {
     /// 上传前把各平台账号昵称换成代号，name=/nick= 后面的值一并隐藏。
     @MainActor static func scrubLog(_ d: Data) -> Data {
         guard var s = String(data: d, encoding: .utf8) else { return d }
-        let names = YDAggCore.allPlatforms.compactMap { YDAggCore.shared.nickname($0) }
+        let names = CoreSlots.accountNicknames()
             .filter { $0.count >= 2 }.sorted { $0.count > $1.count }
         for (i, n) in names.enumerated() { s = s.replacingOccurrences(of: n, with: "<账号\(i + 1)>") }
         let rules: [(String, String)] = [

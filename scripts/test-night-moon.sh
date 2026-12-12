@@ -34,7 +34,7 @@ if 'isIdleTimerDisabled = false' in ex or 'keepScreenAwake(' not in ex:
 tk = s[s.index('        if out.releaseNow {'):]
 if 'isIdleTimerDisabled = false' not in tk.split('}')[0]:
     print('✗ 定时到点没交还系统息屏'); sys.exit(1)
-lan = Path('App/LanLoginPage.swift').read_text()
+lan = Path('Cores/YinDuo/LanLoginPage.swift').read_text()
 od = lan[lan.index('.onDisappear {'):]
 od = od[:od.index('.onChange')]
 if 'keepScreenAwake(' not in od:

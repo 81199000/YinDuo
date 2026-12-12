@@ -22,6 +22,7 @@ struct AggMinePage: View {
     @State private var collectionTab = 0
     /// 账号行每次进「我的」都默认折叠成一行（不记忆上次展开）；一家都没登录时强制展开；YD_AGG=accounts 调试时展开。
     @State private var accountsOpen = AggDebug.screen == "accounts"
+    @ObservedObject private var relogin = ReloginNav.shared
     /// 歌单墙的平台筛选（nil = 全部）。
     @State private var wallPlatform: String?
     @State private var wallAll = false
@@ -71,6 +72,13 @@ struct AggMinePage: View {
         .animation(.snappy, value: detail)
         .animation(.snappy, value: route)
         .task(id: core.platforms) { await mine.refresh() }
+        // 登录失效弹窗点了「重新登录」：直接展开账号区和这家的登录块
+        .onChange(of: relogin.pending, initial: true) { _, p in
+            guard let p else { return }
+            detail = nil
+            withAnimation(.snappy) { accountsOpen = true; loginOpen = p }
+            relogin.pending = nil
+        }
         // 开着的歌单属于刚退出 / 关掉的平台：收起回列表（收藏专辑 / 歌手跨平台，不收）
         .onChange(of: core.platforms) { _, ps in
             if let d = detail, d.kind != .album, d.kind != .artist, !ps.contains(d.platform) { detail = nil }

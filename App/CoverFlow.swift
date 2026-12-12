@@ -1,4 +1,3 @@
-import CodaCore
 import PondKit
 import SwiftUI
 import UIKit
@@ -6,7 +5,7 @@ import UIKit
 // MARK: - 半折叠上半屏「封面流」+ 水面倒影
 //
 // 封面流：当前歌的封面居中正对，前后几首（待播队列）斜着叠在两侧——3D 排布、时长、缓动全走上游
-// Coda 的 Cover Flow（经 YDCoverFlowGeometry 桥接，上游文件不动）。左右滑切歌，跟手 + 1/3 阈值
+// Coda 的 Cover Flow（翻面曲线抄自上游，见 CoverFlowFlipCurve）。左右滑切歌，跟手 + 1/3 阈值
 // 和样式卡分页同一套手感；点中间那张翻到背面看歌名歌手专辑、作词作曲。
 // 倒影：上半屏是封面类样式（完整封面 / 铺满裁剪 / 封面流）时，封面在下半屏水面靠折痕处投个轻倒影，
 // 由鱼池的水面着色器画（和水底封面共用同一张贴图）。
@@ -603,7 +602,7 @@ enum FoldFlowLayout {
     /// 听歌模式歌名歌手占的高度（专辑下沿到歌词之间）
     static let stageCaptionH: CGFloat = 86
     /// 翻面时长：上游的
-    static var flipDuration: Double { YDCoverFlowGeometry.flipDuration }
+    static var flipDuration: Double { CoverFlowFlipCurve.flip }
     /// 手指走多远 = 挪一张：中间那张到第一个邻居的横向距离（中间区域封面 1:1 跟手）
     static func pitch(_ g: CDShelfGeometry) -> CGFloat { max(40, g.x(1)) }
     /// 中间那张的点按区（屏幕坐标 = 盖板坐标，盖板从屏幕顶开始）
@@ -746,7 +745,7 @@ struct FoldCoverFlow: View, Animatable {
         let position = CGFloat(state.center) + state.shift
         // 每过一张轻震一下（收拢态拖动 / 松手滑行都算）
         let _ = FoldFlowHaptics.shared.pass(index: Int(position.rounded()), active: g.stack > 0.02)
-        let flip = CoverFlowRules.flip(turns: state.turns, eased: YDCoverFlowGeometry.flipEased)
+        let flip = CoverFlowRules.flip(turns: state.turns, eased: CoverFlowFlipCurve.eased)
         let spreadFlip = CoverFlowRules.spreadFlip(flip)
         let range = CoverFlowRules.window(center: Int(position.rounded()), count: state.covers.count, reach: g.visibleReach(width: size.width))
         let push = FoldFlowLayout.push(width: size.width, g)
@@ -1320,10 +1319,11 @@ enum FoldFlowDemo {
         }
         guard let dir = env["YD_FLOW_DEMO"], !dir.isEmpty else { return }
         let base = URL(fileURLWithPath: dir)
-        let songs: [YDSong] = (0..<titles.count).compactMap { i in
+        let songs: [CoreSong] = (0..<titles.count).compactMap { i in
             let u = base.appendingPathComponent("c\(i).jpg")
             guard FileManager.default.fileExists(atPath: u.path) else { return nil }
-            return .demo(index: i, title: titles[i], artist: "演示", album: "封面流演示", cover: u)
+            return CoreSong(id: "demo:\(i)", provider: "demo", trackID: String(i), title: titles[i], artist: "演示",
+                            album: "封面流演示", coverURL: u, duration: 40)
         }
         guard !songs.isEmpty else { return }
         DispatchQueue.global(qos: .userInitiated).async {
@@ -1335,10 +1335,19 @@ enum FoldFlowDemo {
         }
     }
 
-    static func prepare(_ song: YDSong) -> Task<NowSong, Error>? {
+    static func prepare(_ song: CoreSong) -> Task<NowSong, Error>? {
         guard let audio else { return nil }
         let now = NowSong(title: song.title, artist: song.artist, coverURL: song.coverURL, audio: audio, lrc: "")
         return Task { now }
+    }
+}
+
+/// 翻面时长与缓动：数值照抄 Coda 上游 CoverFlowFlip（Timing.flip 0.62；leave 0.34 / arrive 0.46 / blend 0.28 本处不用），
+/// 一离开就快、落定慢，侧立时不停顿。抄到 App 里，封面流不再依赖核心。
+enum CoverFlowFlipCurve {
+    static let flip: Double = 0.62
+    static func eased(_ t: CGFloat) -> CGFloat {
+        t < 0.4 ? 0.5 * pow(t / 0.4, 1.7) : 1 - 0.5 * pow((1 - t) / 0.6, 2.55)
     }
 }
 

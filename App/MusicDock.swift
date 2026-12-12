@@ -1,4 +1,3 @@
-import CodaCore
 import SwiftUI
 
 // MARK: - 液态玻璃
@@ -29,23 +28,6 @@ extension View {
     }
 }
 
-/// 平台色点：网易云红、QQ 绿、酷狗蓝、汽水青、波点黄。
-enum Platform: String, CaseIterable {
-    case netease, qq, kugou, qishui, bodian
-    var name: String { ["netease": "网易云", "qq": "QQ", "kugou": "酷狗", "qishui": "汽水", "bodian": "波点"][rawValue]! }
-    var color: Color {
-        switch self {
-        case .netease: .red
-        case .qq: .green
-        case .kugou: .blue
-        case .qishui: .cyan
-        case .bodian: .yellow
-        }
-    }
-    /// 跟真实登录态走：汽水看 YDQishui，其余四家看核心账号表。
-    @MainActor var connected: Bool { self == .qishui ? YDQishui.shared.isLoggedIn : YDPlatforms.shared.isLoggedIn(rawValue) }
-}
-
 // MARK: - 底部胶囊 + 上拉面板
 
 /// 一块液态玻璃，三种高度：
@@ -65,12 +47,13 @@ struct MusicDock: View {
     @AppStorage(SleepMode.startMinuteKey) private var sleepStartMinute = SleepClock.defaultStartMinute
     /// 调试直达设置分类页：YD_SETTINGS=<分类> / YD_AGG=downloads / YD_PALETTE=1 / POND_PICKER=1 / POND_SFX_PAGE=1（后者再滚到「水声」一节），见 SettingsNav。
     private static let paletteOnLaunch = SettingsNav.openOnLaunch
-    @State private var expanded = ProcessInfo.processInfo.environment["YD_PANEL"] == "1" || paletteOnLaunch || !AggExploreNav.shared.stack.isEmpty
+    @State private var expanded = ProcessInfo.processInfo.environment["YD_PANEL"] == "1" || paletteOnLaunch || CoreSlots.pushedOnLaunch
     /// 面板内是否推进了外观页 / 待播清单；`backDrag` = 外观页 / 待播清单 / 歌单广场等推进页右滑跟手量。
     @State private var paletteOpen = paletteOnLaunch
     @State private var backDrag: CGFloat = 0
     /// 「今天」页底部入口推进来的歌单广场 / 排行榜（可多层：广场 → 歌单），见 AggExplorePage.swift。
-    @ObservedObject private var explore = AggExploreNav.shared
+    @ObservedObject private var explore = CorePushNav.shared
+    @ObservedObject private var relogin = ReloginNav.shared
     @State private var albumOpen = ProcessInfo.processInfo.environment["YD_ALBUM"] == "1"
     /// 手指拖动量（向下为正）。
     @State private var drag: CGFloat = 0
@@ -110,7 +93,11 @@ struct MusicDock: View {
     }
     /// 摆法：外屏（窄，一列）/ 内屏（竖屏、横屏同一套：底部上拉，内容两列）。
     private var pose: PanelPose { PanelPose(size: size, area: area) }
-    private var expandedH: CGFloat { min(area.height - 40, max(440, size.height * 0.68)) }
+    private var expandedH: CGFloat {
+        // 直板机竖屏：面板固定展开到 2/3 屏，上面留给封面 / 歌词
+        if DeviceForm.candybar && size.height > size.width { return min(area.height - 40, size.height * 2 / 3) }
+        return min(area.height - 40, max(440, size.height * 0.68))
+    }
     /// 撑高那一档：展开后在列表上滑一下就到这。外屏窄，几乎撑满整屏（只让出状态栏）；
     /// 内屏 0.85 屏，不盖住上面的 CD 架。
     private var liftedH: CGFloat {
@@ -133,9 +120,14 @@ struct MusicDock: View {
         return narrowW + (fullW - narrowW) * p
     }
     /// 玻璃固定尺寸要用到的最高点（拖过头那 30pt 也要盖住）。
-    private var maxReachH: CGFloat { max(liftedH, expandedH + 30) }
+    private var maxReachH: CGFloat { halfCap ? expandedH + 30 : max(liftedH, expandedH + 30) }
     // 展开一律直接到最高那档（各屏都不再先停半高）
-    private var restH: CGFloat { lifted || expanded ? liftedH : albumOpen ? collapsedH + albumCardH : collapsedH }
+    /// 直板机竖屏：面板最高只到 2/3 屏（不撑高档），上半屏留给封面 / 歌词
+    private var halfCap: Bool { DeviceForm.candybar && size.height > size.width }
+    private var restH: CGFloat {
+        if lifted || expanded { return halfCap ? expandedH : liftedH }
+        return albumOpen ? collapsedH + albumCardH : collapsedH
+    }
     private var height: CGFloat { min(maxReachH, max(collapsedH - 10, restH - drag)) }
     /// 0 = 胶囊，1 = 全展开
     private var progress: CGFloat { max(0, min(1, (height - collapsedH) / (expandedH - collapsedH))) }
@@ -200,9 +192,9 @@ struct MusicDock: View {
             .opacity(Double(1 - todayP))
             .allowsHitTesting(todayP == 0)
             if pagerShown {
-                TodayPager(player: player, height: collapsedH, radius: cornerR,
-                           narrowW: max(0, fullW - WideDock.capsuleW(fullW) - 14), fullW: fullW,
-                           maxOpenH: expandedH, openP: $todayP, onOpen: { set(panel: true) })
+                CoreSlots.wideCardStrip(player: player, height: collapsedH, radius: cornerR,
+                                        narrowW: max(0, fullW - WideDock.capsuleW(fullW) - 14), fullW: fullW,
+                                        maxOpenH: expandedH, openP: $todayP, onOpen: { set(panel: true) })
                     .tourTarget(.pager)
                     .gripZone("pager")
                     .opacity(Double(max(0.02, 1 - progress * 2)))
@@ -211,11 +203,15 @@ struct MusicDock: View {
                     .padding(.bottom, inset + liftUp)
                     .transition(.opacity)
             }
-            SongMenuOverlay(player: player, width: size.width - inset * 2, bottom: inset + liftUp + collapsedH + 10)
+            CoreSlots.songMenuOverlay(player: player, width: size.width - inset * 2, bottom: inset + liftUp + collapsedH + 10)
             OpsTourOverlay()
         }
         .coordinateSpace(name: OpsTourOverlay.space)
         .onAppear { GripReveal.shared.install() }
+        .onChange(of: relogin.openToken) { _, _ in
+            UserDefaults.standard.set(PanelTab.mine.rawValue, forKey: "panelTab")
+            set(panel: true)
+        }
         .onReceive(OpsTour.shared.$replayToken.dropFirst()) { _ in
             collapse()
             Task {
@@ -243,7 +239,7 @@ struct MusicDock: View {
         .onChange(of: expanded || lifted, initial: true) { _, open in DockPanelState.shared.open = open }
         .onChange(of: sink.albumRequest) { _, _ in set(album: true) }
         // 菜单里点了「去歌手页 / 去专辑页」：展开面板回主页（MusicPanel 切到歌手 Tab 接走路由）
-        .onChange(of: songMenu.pendingRoute) { _, r in if r != nil { set(panel: true) } }
+        .onChange(of: songMenu.routeToken) { _, _ in set(panel: true) }
         .onChange(of: songMenu.queueOpen) { _, open in if open && !expanded { set(panel: true) } }
         .onChange(of: songMenu.commentsOpen) { _, open in
             guard open else { return }
@@ -330,7 +326,7 @@ struct MusicDock: View {
                     let top = i == pages.count - 1
                     // 被盖住的下层页透明掉：液态玻璃 chip 会越过 clipped() 在左缘漏一条边。右滑时紧挨的那页再露出来。
                     let peek = i == pages.count - 2 && back > 0
-                    AggExplorePage(player: player, route: route, played: { collapse() }, back: { explore.pop() })
+                    CoreSlots.pushPage(player: player, route: route, played: { collapse() }, back: { explore.pop() })
                         .offset(x: top ? back : -(w - (peek ? back : 0)))
                         .opacity(top || peek ? 1 : 0)
                         .allowsHitTesting(top)
@@ -347,7 +343,7 @@ struct MusicDock: View {
                         .zIndex(100)
                 }
                 if commentsPage, let song = player.current {
-                    CommentsPanel(song: song, total: player.info?.commentCount ?? 0, back: { closeComments() })
+                    CoreSlots.commentsPage(song: song, total: player.info?.commentCount ?? 0, back: { closeComments() })
                         .id(song.id)
                         .offset(x: back)
                         .transition(.move(edge: .trailing))
@@ -385,7 +381,7 @@ struct MusicDock: View {
             Group {
                 if settingsNav.category == .downloads {
                     ScrollView {
-                        AggDownloadsPage(player: player, played: { collapse() })
+                        CoreSlots.downloadsPage(player: player, played: { collapse() })
                             .padding(.horizontal, 16).padding(.bottom, 12)
                     }
                     .scrollIndicators(.hidden)
@@ -419,7 +415,7 @@ struct MusicDock: View {
                 Spacer()
             }
             .padding(.horizontal, 20)
-            PlayQueuePage(player: player, editing: $queueEditing)
+            CoreSlots.queuePage(player: player, editing: $queueEditing)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             Divider().overlay(.white.opacity(0.12)).padding(.horizontal, 20)
         }
@@ -442,7 +438,7 @@ struct MusicDock: View {
                 if songMenu.queueOpen { pushQueue(!goBack); return }
                 if paletteOpen { pushPalette(!goBack); return }
                 explore.swiping()
-                withAnimation(AggExploreNav.animation) {
+                withAnimation(CorePushNav.animation) {
                     if goBack { explore.popLast() }
                     backDrag = 0
                 }
@@ -682,19 +678,19 @@ struct NowCapsule: View {
                             .font(.system(size: 16, weight: .semibold)).lineLimit(1).layoutPriority(1)
                     }
                     // 进度条上面：收藏 / 评论 / 分享；音质 / 音效挪到进度条下面
-                    if live { CapsuleActions(player: player) }
-                    if active && !live { AggListeningModeChip(player: player) }   // 取源中也显示当前模式
+                    if live { CoreSlots.capsuleActions(player: player) }
+                    if active && !live { CoreSlots.listeningModeChip(player: player) }   // 取源中也显示当前模式
                     if !live { Spacer(minLength: 0) }
                     if active && player.loadingText != nil { ProgressView().tint(.white).scaleEffect(0.65).frame(width: 14, height: 14) }
                 }
                 // 宽度固定跟胶囊走：放不下就被裁掉，不把胶囊撑变形。
                 // 当前页（三个互动键）不裁：键的可点范围要往上伸进胶囊上沿空白；三键平分整行，本身不会超宽
-                .frame(maxWidth: .infinity, minHeight: DockTrackLayout.lineRow, maxHeight: DockTrackLayout.lineRow, alignment: .bottomLeading)
+                .frame(minWidth: 0, maxWidth: .infinity, minHeight: DockTrackLayout.lineRow, maxHeight: DockTrackLayout.lineRow, alignment: .bottomLeading)
                 .clipShape(Rectangle().inset(by: live ? -18 : 0))
                 if live {
                     Scrubber(player: player).tourTarget(.scrubber)
                     subtitle
-                        .frame(maxWidth: .infinity, minHeight: DockTrackLayout.lineRow, maxHeight: DockTrackLayout.lineRow, alignment: .topLeading)
+                        .frame(minWidth: 0, maxWidth: .infinity, minHeight: DockTrackLayout.lineRow, maxHeight: DockTrackLayout.lineRow, alignment: .topLeading)
                         .clipped()
                 } else {
                     // 非当前页的占位进度线：跟 Scrubber 同粗同位置，翻页滑进来时不跳。
@@ -771,8 +767,11 @@ struct NowCapsule: View {
             HStack(spacing: 6) {
                 qualityChip
                 sourceChip
-                AggListeningModeChip(player: player)
+                CoreSlots.listeningModeChip(player: player)
             }
+            // minWidth 0：里面的角标再宽也只报胶囊给的宽度，不往外撑（不写 min 时会报子视图实际宽度）
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+            .clipped()
         }
     }
 
@@ -801,19 +800,20 @@ struct NowCapsule: View {
     /// 音质右边：这首现在从哪家放（换源后跟着变；本地 / 缓存也照实显示）
     @ViewBuilder private var sourceChip: some View {
         if let song = player.current, !player.qualityLabel.isEmpty {
-            let p = player.borrowKey ?? AggPlayback.shared.platform(of: song)
-            let short = { (x: String) in PlatformBrand.name(x).replacingOccurrences(of: "音乐", with: "") }
+            let p = player.borrowKey ?? CoreSlots.playingPlatform(of: song)
+            let short = { (x: String) in CoreSlots.platformName(x).replacingOccurrences(of: "音乐", with: "") }
             // 本地 / 缓存：再带上这首原本是哪家的
             let text = player.borrowFlash ?? (p == "cache" ? "缓存 · " + short(song.provider) : p == "local" ? "本地 · " + short(song.provider) : short(p))
-            Text(text)
+            // 放不下就在角标里滚动，不撑胶囊
+            ChipMarquee(text: text)
                 .font(.system(size: 9.5, weight: .bold))
                 .foregroundStyle(.white.opacity(0.9))
                 .padding(.horizontal, 5).padding(.vertical, 2)
-                .background(RoundedRectangle(cornerRadius: 4).fill(PlatformBrand.color(p).opacity(0.45)))
-                .fixedSize()
+                .background(RoundedRectangle(cornerRadius: 4).fill(CoreSlots.platformColor(p).opacity(0.45)))
+                .layoutPriority(-1)
                 .contentShape(Rectangle())
                 .onTapGesture { if player.borrowedNote != nil { player.showBorrowedNote() } }
-                .accessibilityLabel(player.borrowedNote ?? "播放源 \(PlatformBrand.name(p))")
+                .accessibilityLabel(player.borrowedNote ?? "播放源 \(CoreSlots.platformName(p))")
         }
     }
 
@@ -947,7 +947,7 @@ private struct DockClock: View {
             .foregroundStyle(.white.opacity(0.65))
             .lineLimit(1)
             .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in
-                if player.isPlaying { tick &+= 1 }
+                if player.animating { tick &+= 1 }
             }
     }
 }

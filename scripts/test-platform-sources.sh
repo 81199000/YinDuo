@@ -1,5 +1,5 @@
 #!/bin/bash
-# 四平台接入：平台名 / 品牌色 / 多平台搜索结果交错合并 的单测（抽 App/PlatformSources.swift 里的 PlatformBrand 编译跑）。
+# 四平台接入：平台名 / 品牌色 / 多平台搜索结果交错合并 的单测（抽 Cores/YinDuo/PlatformSources.swift 里的 PlatformBrand 编译跑）。
 set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d "${TMPDIR:?}/platform-sources.XXXXXX")
@@ -7,7 +7,7 @@ trap 'rm -rf "$work"' EXIT
 python3 - "$work/main.swift" <<'PY'
 from pathlib import Path
 import sys
-s = Path('App/PlatformSources.swift').read_text()
+s = Path('Cores/YinDuo/PlatformSources.swift').read_text()
 start = s.find('enum PlatformBrand {')
 assert start >= 0, '缺少 PlatformBrand'
 end = s.index('\n}', start) + 2

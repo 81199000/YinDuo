@@ -1,5 +1,5 @@
 #!/bin/bash
-# 秒开缓存纯规则单测：抽 App/WarmCache.swift 里 WARM PURE 段编译跑。
+# 秒开缓存纯规则单测：抽 Cores/YinDuo/WarmCache.swift 里 WARM PURE 段编译跑。
 # 测：LRU 淘汰顺序、30 首 / 800MB 上限、退出登录清这家、离线下载不重复缓存、冷启动只起一首、兜底补位、推荐追加去重、安全文件名。
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -8,7 +8,7 @@ trap 'rm -rf "$work"' EXIT
 python3 - "$work/main.swift" <<'PY'
 from pathlib import Path
 import sys
-s = Path('App/WarmCache.swift').read_text()
+s = Path('Cores/YinDuo/WarmCache.swift').read_text()
 a, b = s.find('// WARM PURE BEGIN'), s.find('// WARM PURE END')
 assert a >= 0 and b > a, '缺少 WARM PURE 段'
 tests = r'''

@@ -87,13 +87,13 @@ swiftc -O -o "$work/t" "$work/Rules.swift" "$work/Gestures.swift" "$work/main.sw
 
 # ⑥ 接线检查
 fail() { echo "✗ 接线：$1"; exit 1; }
-grep -q 'AggExploreEntries()' App/Aggregate/AggTodayPage.swift || fail "今天页底部没放入口"
-awk '/offPlatforms$/{a=NR} /AggExploreEntries\(\)/{b=NR} END{exit !(a && b && b>a)}' App/Aggregate/AggTodayPage.swift || fail "入口要在今天页最下面（平台分组之后）"
-grep -q 'AggExplorePage(player: player, route: route' App/MusicDock.swift || fail "MusicDock 没有面板内推页"
+grep -q 'AggExploreEntries()' Cores/YinDuo/Aggregate/AggTodayPage.swift || fail "今天页底部没放入口"
+awk '/offPlatforms$/{a=NR} /AggExploreEntries\(\)/{b=NR} END{exit !(a && b && b>a)}' Cores/YinDuo/Aggregate/AggTodayPage.swift || fail "入口要在今天页最下面（平台分组之后）"
+grep -q 'CoreSlots.pushPage(player: player, route: route' App/MusicDock.swift && grep -q 'AggExplorePage(player: player, route: route' Cores/YinDuo/CoreSlots.swift || fail "MusicDock 没有面板内推页"
 grep -q 'backEnabled: songMenu.queueOpen || (!paletteOpen && !explore.stack.isEmpty)' App/MusicDock.swift || fail "推进页没开右滑返回"
-grep -q 'AggTodayListDetail(player: player, list: l' App/Aggregate/AggExplorePage.swift || fail "歌单/榜单详情要复用今天页详情页"
+grep -q 'AggTodayListDetail(player: player, list: l' Cores/YinDuo/Aggregate/AggExplorePage.swift || fail "歌单/榜单详情要复用今天页详情页"
 grep -q 'ExploreCategoryModel.shared(title)' "$bridge" || fail "歌单流要复用上游 ExploreCategoryModel"
 grep -q 'ExploreCategory.all(of: providers' "$bridge" || fail "分类要复用上游 ExploreCategory.all"
-if grep -n '\.sheet' App/Aggregate/AggExplorePage.swift; then fail "不弹 sheet"; fi
+if grep -n '\.sheet' Cores/YinDuo/Aggregate/AggExplorePage.swift; then fail "不弹 sheet"; fi
 git -C Vendor/YinDuo-core diff --quiet HEAD -- Sources/Coda/Features Sources/Coda/Core || fail "上游原版文件被改了"
 echo "接线检查：8 项通过"

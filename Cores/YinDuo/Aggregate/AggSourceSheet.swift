@@ -41,7 +41,8 @@ final class AggPlayback: ObservableObject {
             return now
         }
         // 秒开缓存：放过的歌落在本地，离线下载之后、联网之前先用它。手动换源 / 换音质时不走。
-        if manual[song.id] == nil, let now = WarmCache.shared.nowSong(song) {
+        // 缓存里是借来的音源就不用：重新问本家，拿到官方音源或本家真实的拒绝原因
+        if manual[song.id] == nil, MembershipHint.recalled(song.id) == nil, let now = WarmCache.shared.nowSong(song) {
             using[song.id] = Using(platform: "cache", tier: 5)
             return now
         }
@@ -65,6 +66,11 @@ final class AggPlayback: ObservableObject {
                 PlayLog.write(song, platform: song.provider, seconds: Date().timeIntervalSince(t0),
                               result: "失败 \(error.localizedDescription)，去别家找")
             }
+        }
+        // 关了「自动切换其他平台播放」：本家放不了就到此为止（手动换源不受限）
+        if !YDPlatforms.autoBorrow, manual[song.id] == nil {
+            if let off { throw YDAggUnavailable(reason: off) }
+            throw YDPlatformError.unavailable(ownFailure[song.id] ?? "本家放不了这首")
         }
         let tRank = Date()
         let ranked = await source.bestSource(song)
@@ -167,7 +173,7 @@ final class AggPlayback: ObservableObject {
 
     /// 换源面板点「切换」：记下手动平台，接着当前进度重取。
     func switchTo(_ platform: String, player: SongPlayer) {
-        guard let song = player.current else { return }
+        guard let song = player.current?.yd else { return }
         manual[song.id] = platform
         player.reloadCurrentQuality()
     }
@@ -252,7 +258,7 @@ struct AggSourceEntry: View {
             Button { open = true } label: { sourceLabel }.buttonStyle(.plain)
             Spacer(minLength: 4)
             likeStatus
-            if let song = player.current { AggDownloadButton(song: song) }   // 单曲下载（AggDownload.swift）
+            if let song = player.current { AggDownloadButton(song: song.yd) }   // 单曲下载（AggDownload.swift）
         }
         .font(.system(size: 13))
         .sheet(isPresented: $open) { AggSourceSheet(player: player) }
@@ -261,7 +267,7 @@ struct AggSourceEntry: View {
     private var sourceLabel: some View {
         HStack(spacing: 6) {
             Text("当前来源").foregroundStyle(.white.opacity(0.5))
-            if let song = player.current {
+            if let song = player.current?.yd {
                 let p = agg.platform(of: song)
                 Circle().fill(PlatformBrand.color(p)).frame(width: 7, height: 7)
                 Text(AggSourceText.short(p)).foregroundStyle(.white.opacity(0.9))
@@ -277,7 +283,7 @@ struct AggSourceEntry: View {
     }
 
     @ViewBuilder private var likeStatus: some View {
-        if let song = player.current, agg.likeTarget[song.id] != nil {
+        if let song = player.current?.yd, agg.likeTarget[song.id] != nil {
             let c = agg.likeCounts(song.id)
             let liked = agg.likeTarget[song.id] == true
             Button {
@@ -325,14 +331,14 @@ struct AggSourceSheet: View {
 
     var body: some View {
         ScrollView {
-            if let song = player.current { content(song) } else {
+            if let song = player.current?.yd { content(song) } else {
                 Text("还没有在放的歌").foregroundStyle(.secondary).padding(40)
             }
         }
         .presentationDetents([.medium, .large])
         .presentationBackground(.ultraThinMaterial)
         .preferredColorScheme(.dark)
-        .task(id: player.current?.id) { if let s = player.current { source.probe(s) } }
+        .task(id: player.current?.id) { if let s = player.current?.yd { source.probe(s) } }
     }
 
     @ViewBuilder private func content(_ song: YDSong) -> some View {

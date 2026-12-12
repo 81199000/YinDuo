@@ -65,21 +65,34 @@ extension YDPlatforms {
         let track = try track(song)
         let t = Date()
         // QQ / 网易云账号没会员、常被风控：官方问和换源同时开跑，官方不给就直接用换源结果，不再先等官方拒绝（省 0.5～1 秒）
-        let parallel = song.provider == "qq" || song.provider == "netease"
+        let borrow = Self.autoBorrow
+        let parallel = borrow && (song.provider == "qq" || song.provider == "netease")
         let spare: Task<PlaybackSourceResolver.Resolution, Never>? = parallel
             ? Task { await PlaybackSourceResolver.resolve(track, official: .init(error: YDError.unavailable)) } : nil
         // 本家最近连着拒（没会员）：10 分钟内不再问官方，直接用换源
-        let skip = parallel && YDOfficialRefusals.shared.skip(song.provider)
+        let skip = parallel && !ownFree(song) && YDOfficialRefusals.shared.skip(song.provider)
         let official = skip ? PlaybackSourceResolver.Official(error: YDError.unavailable) : await officialURL(track, song.provider)
         if parallel, !skip {
             let ok = official.data?.url?.isEmpty == false && official.data?.freeTrialInfo == nil
-            YDOfficialRefusals.shared.record(song.provider, ok: ok,
-                                             reason: official.error.map { PlaybackFailure.describe($0) })
+            // 官方没报错但只给试听 / 不给地址（没会员最常见）也要记下原因，否则 10 分钟内跳过官方时胶囊只能写「放不了」
+            let why = official.error.map { PlaybackFailure.describe($0) }
+                ?? (official.data?.freeTrialInfo != nil ? String(localized: "仅提供试听片段，需要会员")
+                    : NeteaseRefusal.describe(code: official.data?.code, fee: official.data?.fee ?? 0))
+            YDOfficialRefusals.shared.record(song.provider, ok: ok, reason: ok ? nil : why)
         }
         let t1 = Date().timeIntervalSince(t)
         let officialOK = official.data?.url?.isEmpty == false && official.data?.freeTrialInfo == nil
         var resolution: PlaybackSourceResolver.Resolution
-        if let spare, !officialOK {
+        if !borrow {
+            // 不自动切换：本家官方给了完整地址才放，否则带上本家原因报放不了
+            guard officialOK, let u = official.data?.url.flatMap({ track.playbackURL($0) }) else {
+                let why = official.error.map { PlaybackFailure.describe($0) }
+                    ?? (official.data?.freeTrialInfo != nil ? String(localized: "仅提供试听片段，需要会员")
+                        : NeteaseRefusal.describe(code: official.data?.code, fee: official.data?.fee ?? 0))
+                throw YDPlatformError.unavailable(why)
+            }
+            resolution = .init(url: u, data: official.data, failure: .init(platform: PlaybackSourceResolver.platformName(track), official: nil))
+        } else if let spare, !officialOK {
             resolution = await spare.value
             if resolution.url == nil { resolution = await PlaybackSourceResolver.resolve(track, official: official) }
         } else {
@@ -97,7 +110,14 @@ extension YDPlatforms {
                                  cacheKey: "\(song.id)-\(ext)-\(tier)", agent: "Mozilla/5.0")
         if let u = resolution.unblock {
             src.borrowedFrom = u.displayName
-            src.officialReason = skip ? YDOfficialRefusals.shared.lastReason(song.provider) : (official.error.map { PlaybackFailure.describe($0) } ?? resolution.failure.official)
+            // 按官方实际返回说原因：报错 > 只给试听 > 网易云拒绝码；跳过官方时用上次记下的原因
+            let own = official.error.flatMap { e -> String? in
+                if case YDError.unavailable = e { return nil }
+                return PlaybackFailure.describe(e)
+            } ?? (official.data?.freeTrialInfo != nil ? String(localized: "仅提供试听片段，需要会员")
+                  : official.data.map { NeteaseRefusal.describe(code: $0.code, fee: $0.fee) })
+            src.officialReason = skip ? (YDOfficialRefusals.shared.lastReason(song.provider) ?? own) : (own ?? resolution.failure.official)
+            NSLog("YD 借源 %@ ← %@ 原因=%@", song.provider, u.displayName, src.officialReason ?? "nil")
         }
         return src
     }

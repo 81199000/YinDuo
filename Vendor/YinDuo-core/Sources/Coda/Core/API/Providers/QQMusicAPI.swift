@@ -799,14 +799,20 @@ final class QQMusicAPI {
         // 没有回显账号只是线索，用只读接口确认登录状态后再决定，避免把无权限误报成登录失效。
         var reason = first.refusal
         if first.refusal == .loginUnrecognized {
-            switch await loginValidity.value(for: currentAuth.collectionCredential, check: sessionValidity) {
+            let v = await loginValidity.value(for: currentAuth.collectionCredential, check: sessionValidity)
+            NSLog("YD qq 登录校验 %@ 能续期=%@ 凭证=%@ 过期于=%@", "\(v)", currentAuth.canRenewCredential ? "是" : "否",
+                  currentAuth.collectionCredential == nil ? "无" : "有(type \(currentAuth.collectionCredential!.loginType))",
+                  currentAuth.credentialExpiry.map { "\($0)" } ?? "未知")
+            switch v {
             case .valid: return (nil, .needsMembership)
             case .invalid: reason = .loginExpired
             default: return (nil, first.refusal)
             }
         }
         // 凭证失效后 QQ 把请求当作未登录处理，会员歌曲全部被拒：续期一次再试。
-        guard await renewPlaybackLogin() else { return (nil, reason) }
+        let renewed = await renewPlaybackLogin()
+        NSLog("YD qq 续期 %@", renewed ? "成功" : "失败")
+        guard renewed else { return (nil, reason) }
         let second = try await playbackOnce(songmid: songmid, mediaMid: mediaMid, quality: quality)
         return (second.result, second.refusal)
     }

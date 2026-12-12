@@ -190,16 +190,16 @@ need $B/YDAggSource.swift '!YDAggCore.allPlatforms.contains(song.provider)'     
 need $B/YDAggSource.swift 'YDAggPlayability.usable($0.platform'                  # ranked 只留亮着的
 need $B/YDAggSource.swift 'invalidateAll()'                                       # 平台变化清探测缓存
 need $B/YDAggLogout.swift 'MusicAccountManager.shared.remove(item)'              # 退出汽水删存号
-need App/Aggregate/AggSourceSheet.swift 'YDAggPlayability.tries('                # 取源顺序
-need App/Aggregate/AggSourceSheet.swift 'func dropUnlit'                         # 手动选的平台退出后作废
-need App/Song.swift 'YDAggPlayability.keepInQueue('                              # 判死的不进队列
-need App/Song.swift 'YDAggPlayability.afterFailure('                             # 失败后决策
+need Cores/YinDuo/Aggregate/AggSourceSheet.swift 'YDAggPlayability.tries('                # 取源顺序
+need Cores/YinDuo/Aggregate/AggSourceSheet.swift 'func dropUnlit'                         # 手动选的平台退出后作废
+need Cores/YinDuo/YinDuoCore.swift 'YDAggPlayability.keepInQueue('                              # 判死的不进队列
+need Cores/YinDuo/YinDuoCore.swift 'YDAggPlayability.afterFailure('                             # 失败后决策
 need App/Song.swift 'platformsChanged()'                                          # 平台变化：停推荐流、丢预取
-need App/MusicPanel.swift 'AggOfflineNote(state: state)'                         # 列表行置灰 + 原因
-need App/Aggregate/AggSearchPage.swift 'AggOfflineNote(state: state)'
-need App/PlayQueuePage.swift 'AggOfflineNote(state: offline.state(s))'           # 待播
-need App/Aggregate/AggMinePage.swift 'signOutAndPurge(p)'                            # 退出入口统一
-need App/PanelTabs.swift 'signOutAndPurge("qishui")'
-grep -q 'add(song.provider, song, 0)' App/Aggregate/AggSourceSheet.swift && { echo "✗ 又回到无条件本家兜底"; fail=1; }
+need Cores/YinDuo/YinDuoPanel.swift 'AggOfflineNote(state: state)'                         # 列表行置灰 + 原因
+need Cores/YinDuo/Aggregate/AggSearchPage.swift 'AggOfflineNote(state: state)'
+need Cores/YinDuo/YinDuoQueuePage.swift 'AggOfflineNote(state: offline.state(s))'           # 待播
+need Cores/YinDuo/Aggregate/AggMinePage.swift 'signOutAndPurge(p)'                            # 退出入口统一
+need Cores/YinDuo/PanelTabs.swift 'signOutAndPurge("qishui")'
+grep -q 'add(song.provider, song, 0)' Cores/YinDuo/Aggregate/AggSourceSheet.swift && { echo "✗ 又回到无条件本家兜底"; fail=1; }
 [ $fail = 0 ] || exit 1
 echo "退出平台后跳歌：接线检查 14 项通过"
