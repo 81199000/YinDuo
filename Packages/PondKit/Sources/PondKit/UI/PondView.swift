@@ -142,7 +142,7 @@ public final class PondController {
         !scene.particles.isEmpty || cover.animating || reflection.animating
     }
     /// App 进后台：鱼池不画、不收落字（回前台不会一下子补落满屏的字）
-    public var suspended = false
+    public var suspended = false { didSet { if suspended != oldValue { view?.applySleepPower() } } }
     /// 外部再压一档帧率上限（0 = 不压）：鱼池只当背景时（左右半折叠听歌）锁 30
     public var fpsLimit = 0
 
@@ -407,10 +407,10 @@ public final class PondMTKView: MTKView, MTKViewDelegate {
     func applySleepPower() {
         let scale = renderScale
         if contentScaleFactor != scale { contentScaleFactor = scale }
-        let off = controller.blackout
+        let off = controller.blackout || controller.suspended
+        if isHidden != controller.blackout { isHidden = controller.blackout }   // 全黑才不参与合成，露出底下的黑
         if isPaused != off {
-            isPaused = off          // 停掉显示链路，GPU 一帧都不画
-            isHidden = off          // 不参与合成，露出底下的黑
+            isPaused = off          // 停掉显示链路，GPU 一帧都不画（后台也停：不然每秒照样唤醒 60 次）
             last = 0
             if off { controller.statFPS = 0; controller.statGPUms = 0 }
         }

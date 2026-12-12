@@ -1,4 +1,3 @@
-import CodaCore
 import SwiftUI
 
 // 进度条与封面缩略图（从 MusicDock.swift 拆出）
@@ -92,7 +91,7 @@ struct Scrubber: View {
         }
         .frame(height: DockTrackLayout.scrubberHeight)
         .onReceive(Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()) { _ in
-            if player.isPlaying || dragFraction != nil { tick &+= 1 }
+            if player.animating || dragFraction != nil { tick &+= 1 }
         }
     }
 

@@ -1,6 +1,5 @@
 import AVFoundation
 import AudioToolbox
-import CodaCore
 
 /// 带音效链的播放器（替代 AVAudioPlayer）：
 /// 播放槽 ×4（播放节点 → 切歌渐变增益）→ 合流 → 汽水音效内核（所选音效）→ 汽水音效内核（外放增强）→ 用户 10 段均衡器 → 输出。
@@ -27,7 +26,7 @@ final class EffectPlayer {
         var pendingFadeIn: Double = 0
         var later: DispatchWorkItem?
         /// 边下边播：文件还在写，按已写好的部分分段排（见 topUp）
-        var stream: StreamingAudio?
+        var stream: AudioStreamHandle?
         /// 下一段从哪一帧排起
         var nextFrame: AVAudioFramePosition = 0
         /// 已排、还没放完的段数
@@ -60,6 +59,8 @@ final class EffectPlayer {
     var onStreamFailed: (() -> Void)?
     /// 输出电平（0…1 粗略 RMS），给鱼池水面用。
     nonisolated(unsafe) private(set) var rms: Float = 0
+    /// App 在后台：音频线程据此跳过只给画面用的活
+    nonisolated(unsafe) static var background = false
 
     init() {
         active = decks[0]
@@ -89,6 +90,7 @@ final class EffectPlayer {
             // 鱼池节拍：这里只把样本拷进环（不做 FFT），频谱在鱼池帧里算（App/PondBeat.swift）
             let right: UnsafePointer<Float>? = buffer.format.channelCount > 1 && !buffer.format.isInterleaved ? UnsafePointer(ch[1]) : nil
             if buffer.format.isInterleaved && buffer.format.channelCount > 1 { return }
+            guard !EffectPlayer.background else { return }   // 后台鱼池不画，不喂节拍
             PondBeat.ring.write(left: data, right: right, frames: n, sampleRate: buffer.format.sampleRate)
         }
         engine.prepare()
@@ -98,13 +100,13 @@ final class EffectPlayer {
 
     /// 装一首歌。fade > 0：正在出声的旧歌在 fade 秒内渐出（接着它现在的增益往下走），新歌在 play() 时从 0 渐入 fade 秒；
     /// fade = 0 = 跟以前一样硬切。
-    func load(_ url: URL, fade: Double = 0, stream: StreamingAudio? = nil) throws {
+    func load(_ url: URL, fade: Double = 0, stream: AudioStreamHandle? = nil) throws {
         let f: AVAudioFile
         do { f = try AVAudioFile(forReading: url) } catch { stopAll(); throw error }
         // 还在出声的槽：要渐就渐出（已经在渐出的接着它自己的坡走，不重起）；不出声的直接停。
         // 不渐（关）= 跟以前一样全停硬切。
         var anyAudible = false
-        StreamingAudio.note("切歌 fade \(String(format: "%.2f", fade)) 槽：" + decks.map { d in
+        PlayTrace.note("切歌 fade \(String(format: "%.2f", fade)) 槽：" + decks.map { d in
             d.busy ? "[\(d === active ? "当前" : "旧")\(d.node.isPlaying ? "在响" : "停")\(d.stalled ? "卡" : "")\(d.retiring ? "渐出" : "")\(d.stream != nil ? "流" : "")]" : "[空]"
         }.joined())
         for d in decks where d.busy {
@@ -363,10 +365,10 @@ final class EffectPlayer {
     // MARK: 音效
 
     /// 套用（或清掉）汽水音效。
-    func applySmart(_ fx: YDAudioEffect?) { QishuiTunerNode.unit(effect)?.setConfig(fx?.json) }
+    func applySmart(json: String?) { QishuiTunerNode.unit(effect)?.setConfig(json) }
 
     /// 外放增强：传 nil 关闭。
-    func applySpeaker(_ fx: YDAudioEffect?) { QishuiTunerNode.unit(speaker)?.setConfig(fx?.json) }
+    func applySpeaker(json: String?) { QishuiTunerNode.unit(speaker)?.setConfig(json) }
 
     /// 用户均衡器（每段 dB，-12…+12）。
     func applyUserEQ(_ gains: [Float]) {

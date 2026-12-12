@@ -14,8 +14,20 @@ enum LiveNowPlaying {
     /// 锁屏时系统自带「正在播放」卡片已经有了，实时活动再挂一张就成了两张：锁屏期间收掉，解锁再起
     private static var liveScreenLocked = false
 
+    /// 关：系统看到 App 在放歌，自己就会在灵动岛挂「正在播放」（封面 + 波形，长按有进度和控制）。
+    /// 音多再挂一个实时活动，灵动岛就分成两个泡、两个封面。现在只留系统那个，起播时把遗留的都收掉。
+    static let enabled = false
+
     static func sync(_ p: SongPlayer) {
         wire(p)
+        guard enabled else {
+            if !Activity<YDNowPlayingAttributes>.activities.isEmpty {
+                let all = Activity<YDNowPlayingAttributes>.activities
+                activity = nil; last = nil
+                Task { for a in all { await a.end(nil, dismissalPolicy: .immediate) } }
+            }
+            return
+        }
         guard ActivityAuthorizationInfo().areActivitiesEnabled, !p.title.isEmpty else { return }
         if liveScreenLocked {
             endLater?.cancel(); endLater = nil

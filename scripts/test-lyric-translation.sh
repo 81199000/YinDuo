@@ -15,10 +15,11 @@ assert start >= 0, '缺少 LyricLine'
 anchor = song.find('enum LyricTranslation {')
 assert anchor >= 0, '缺少 LyricTranslation'
 end = song.index('\n}\n', anchor) + 3
-src = Path('App/PlatformSources.swift').read_text()
-a = src.find('struct PlatformLyricText')
+src = Path('Cores/YinDuo/PlatformSources.swift').read_text()
+core = Path('App/Core/NowSong.swift').read_text()
+a = core.find('struct PlatformLyricText')
 assert a >= 0, '缺少 PlatformLyricText'
-b = src.index('\n}\n', a) + 3
+b = core.index('\n}\n', a) + 3
 # 接线：非汽水的 load 和 local 都必须走统一歌词，并把翻译交给 NowSong
 for need in ['async let lyric = platformLyricBundle(for: song)',
              'platformLyricBundle(for: song, deadline: 2)',
@@ -26,7 +27,7 @@ for need in ['async let lyric = platformLyricBundle(for: song)',
              'translation: l.translation']:
     assert need in src, '缺少接线：' + need
 assert src.count('translation: l.translation') >= 2, 'load / local 两条路都要带翻译'
-Path(sys.argv[1]).write_text('import Foundation\n' + song[start:end] + src[a:b] + r'''
+Path(sys.argv[1]).write_text('import Foundation\n' + song[start:end] + core[a:b] + r'''
 var passed = 0
 func check(_ ok: Bool, _ msg: String) { precondition(ok, msg); passed += 1 }
 

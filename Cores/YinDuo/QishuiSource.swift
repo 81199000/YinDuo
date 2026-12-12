@@ -2,62 +2,6 @@ import AVFoundation
 import CodaCore
 import Foundation
 
-/// 正在播的那一首歌（本地内置 或 汽水音乐）。
-struct NowSong {
-    var title: String
-    var artist: String
-    var coverURL: URL?
-    var audio: URL
-    var lrc: String
-    /// 逐字时间轴（YRC），没有 = 空
-    var words: String = ""
-    /// 翻译（LRC），没有 = 空
-    var translation: String = ""
-    /// 边下边播：audio 还在写（下完前别拿去复制 / 存下载）
-    var stream: StreamingAudio? = nil
-    /// 歌词还在取：先放歌，取到再补上（不让歌词拖慢起播）
-    var lyricLater: Task<PlatformLyricText, Never>? = nil
-
-    /// 音频好了以后歌词最多再等这么久，过了先放歌、歌词后补
-    static let lyricGrace: UInt64 = 250_000_000
-
-    /// 等歌词：grace 内到了就用，否则返回 nil（调用方把 task 挂到 lyricLater）
-    /// 注意不能用 TaskGroup：组退出要等所有子任务，`await t.value` 不响应取消 → 等于等歌词取完
-    static func lyricSoon(_ t: Task<PlatformLyricText, Never>) async -> PlatformLyricText? {
-        final class Once: @unchecked Sendable {
-            let lock = NSLock(); var done = false
-            func take() -> Bool { lock.lock(); defer { lock.unlock() }; if done { return false }; done = true; return true }
-        }
-        let once = Once()
-        return await withCheckedContinuation { (c: CheckedContinuation<PlatformLyricText?, Never>) in
-            Task { let v = await t.value; if once.take() { c.resume(returning: v) } }
-            Task { try? await Task.sleep(nanoseconds: lyricGrace); if once.take() { c.resume(returning: nil) } }
-        }
-    }
-}
-
-/// 从实际下载到的音频文件读出音质（格式 / 码率 / 采样率 / 位深），不靠平台自报。
-enum AudioFileQuality {
-    static func label(_ url: URL) -> String {
-        let ext = url.pathExtension.lowercased()
-        guard let file = try? AVAudioFile(forReading: url) else { return ext.uppercased() }
-        let fmt = file.fileFormat
-        let rate = fmt.sampleRate
-        let bits = (fmt.settings[AVLinearPCMBitDepthKey] as? Int) ?? 0
-        let seconds = Double(file.length) / max(rate, 1)
-        let bytes = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
-        let kbps = seconds > 0 ? Int(Double(bytes) * 8 / seconds / 1000) : 0
-        let lossless = ["flac", "alac", "wav", "ape"].contains(ext) || fmt.streamDescription.pointee.mFormatID == kAudioFormatFLAC
-        let khz = rate.truncatingRemainder(dividingBy: 1000) == 0 ? String(Int(rate / 1000)) : String(format: "%.1f", rate / 1000)
-        if lossless {
-            let hires = rate > 48_000 || bits > 16
-            return (hires ? "Hi-Res " : "无损 ") + (bits > 0 ? "\(bits)bit/" : "") + "\(khz)k"
-        }
-        let tier = kbps >= 256 ? "极高" : kbps >= 160 ? "较高" : "标准"
-        return "\(tier) \(kbps)k"
-    }
-}
-
 /// 汽水音乐：搜歌 → 拿解密好的本地音频 + 歌词。
 @MainActor
 enum QishuiSource {
@@ -123,7 +67,7 @@ enum QishuiSource {
                 let same = hits.filter { qishuiFallbackKey($0.title) == title }
                 let pick = same.first { h in let a = qishuiFallbackKey(h.artist); return artists.contains { a.contains($0) } }
                 guard let pick, let got = try? await PlatformSources.audio(pick) else { continue }
-                got.stream?.borrowed = (PlatformBrand.name(p), original.localizedDescription)
+                (got.stream as? StreamingAudio)?.borrowed = (PlatformBrand.name(p), original.localizedDescription)
                 StreamingAudio.note(String(format: "%@ 汽水换源到%@ 总计 %.2fs", song.title, p, Date().timeIntervalSince(tFallback)))
                 NSLog("YD qishuiFallback 用%@：%@ - %@", p, pick.title, pick.artist)
                 return got

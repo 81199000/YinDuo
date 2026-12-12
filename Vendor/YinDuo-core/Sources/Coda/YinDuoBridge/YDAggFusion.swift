@@ -33,7 +33,13 @@ extension YDAggToday {
         }
         let daily = Set(mergedDaily.map { Self.songKey(title: $0.title, artist: $0.artist) })
         return Array(Self.interleave(pools, key: { Self.songKey(title: $0.title, artist: $0.artist) })
-            .filter { !daily.contains(Self.songKey(title: $0.title, artist: $0.artist)) }.prefix(40))
+            .filter { !daily.contains(Self.songKey(title: $0.title, artist: $0.artist)) }
+            .filter(Self.fusionKeep).prefix(40))
+    }
+
+    /// 关了「自动切换其他平台播放」：融合推荐只留本家能放的歌（汽水不过滤）。
+    static func fusionKeep(_ s: YDSong) -> Bool {
+        YDPlatforms.autoBorrow || s.provider == "qishui" || YDPlatforms.shared.ownPlayable(s)
     }
 
     /// 模式探索：汽水卡在前（带副标题和主色），再交错 QQ 电台、网易云雷达。

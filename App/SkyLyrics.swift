@@ -229,11 +229,13 @@ struct LyricsCanvas: View {
     let controller: PondController
     let mode: LyricMode
     let stage: SkyLyrics.Stage
+    @AppStorage(PowerSaver.key) private var powerSaver = false
+    @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
 
     var body: some View {
         // Canvas 必须读 timeline.date，否则 SwiftUI 认为内容没变、不会重画（只画第一帧）
         // 盖板模式字和音量都由 LidDropCanvas 驱动，这里整层停掉，不陪跑 60 帧
-        TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !player.animating || mode == .lid)) { tl in
+        TimelineView(.animation(minimumInterval: powerSaver || lowPower ? 1.0 / 30 : 1.0 / 60, paused: !player.animating || mode == .lid)) { tl in
             let _ = tl.date
             Canvas { ctx, _ in
                 _ = tl.date
@@ -295,5 +297,8 @@ struct LyricsCanvas: View {
             }
         }
         .allowsHitTesting(false)
+        .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange).receive(on: DispatchQueue.main)) { _ in
+            lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+        }
     }
 }

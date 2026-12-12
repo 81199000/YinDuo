@@ -307,12 +307,15 @@ final class PondBeat {
                                                                   object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.loadSettings() }
         }
+        NotificationCenter.default.addObserver(forName: .NSProcessInfoPowerStateDidChange, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.loadSettings() }
+        }
         controller.onFrame = { [weak self] dt in self?.tick(dt: dt) }
     }
 
     private func loadSettings() {
         let d = UserDefaults.standard
-        enabled = d.object(forKey: Self.enabledKey) as? Bool ?? true
+        enabled = (d.object(forKey: Self.enabledKey) as? Bool ?? true) && !PowerSaver.on   // 省电：不做频谱
         intensity = Float(d.object(forKey: Self.strengthKey) as? Double ?? Self.defaultStrength)
         let fish = PondScene.BeatFishResponse(rawValue: d.string(forKey: Self.fishKey) ?? "") ?? .sway
         controller?.beatFish = fish

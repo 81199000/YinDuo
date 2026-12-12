@@ -51,6 +51,9 @@ final class PondSFX {
         NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.readSettings() }
         }
+        NotificationCenter.default.addObserver(forName: .NSProcessInfoPowerStateDidChange, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.readSettings() }
+        }
         NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] n in
             let t = (n.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt).flatMap(AVAudioSession.InterruptionType.init)
             if t == .ended { MainActor.assumeIsolated { self?.restartIfNeeded() } }
@@ -174,7 +177,7 @@ final class PondSFX {
 
     private func readSettings() {
         let d = UserDefaults.standard
-        on = d.object(forKey: Self.enabledKey) as? Bool ?? true
+        on = (d.object(forKey: Self.enabledKey) as? Bool ?? true) && !PowerSaver.on   // 省电：水声整套停（独立音频引擎）
         impactOn = d.object(forKey: Self.impactKey) as? Bool ?? false
         touchOn = d.object(forKey: Self.touchKey) as? Bool ?? true
         volume = Float(d.object(forKey: Self.volumeKey) as? Double ?? Self.defaultVolume)

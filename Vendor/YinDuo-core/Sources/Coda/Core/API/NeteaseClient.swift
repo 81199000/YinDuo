@@ -36,7 +36,13 @@ final class NeteaseClient: @unchecked Sendable {
     private static let userAgent =
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
 
-    private static let eapiUserAgent = "NeteaseMusic 9.0.90/5038 (iPhone; iOS 16.2; zh_CN)"
+    private static func eapiUserAgent(os: String, appver: String, osver: String) -> String {
+        switch os {
+        case "ios", "iPhone OS": return "NeteaseMusic \(appver.isEmpty ? "9.0.90" : appver)/5038 (iPhone; iOS \(osver.isEmpty ? "16.2" : osver); zh_CN)"
+        case "osx": return "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) NeteaseMusicDesktop/\(appver.isEmpty ? "3.1.3" : appver)"
+        default: return "Mozilla/5.0 (Windows NT 10.0; WIN64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.164 NeteaseMusicDesktop/\(appver.isEmpty ? "3.1.17.204416" : appver)"
+        }
+    }
     private static let deviceIDLock = NSLock()
     private static let installationDeviceID = loadDeviceID(in: CodaPaths.applicationSupport)
     private let deviceID: String
@@ -278,7 +284,8 @@ final class NeteaseClient: @unchecked Sendable {
         let form = NeteaseCrypto.eapi(apiPath: "/api" + path, payload: json)
         var request = URLRequest(url: URL(string: "https://interface.music.163.com/eapi\(path)")!)
         request.httpMethod = "POST"
-        request.setValue(Self.eapiUserAgent, forHTTPHeaderField: "User-Agent")
+        // 加密头里的客户端身份必须和 User-Agent 对得上：os=pc 配 iPhone UA 会被网易云判成风险环境（-460）。
+        request.setValue(Self.eapiUserAgent(os: header["os"] ?? "pc", appver: header["appver"] ?? "", osver: header["osver"] ?? ""), forHTTPHeaderField: "User-Agent")
         request.setValue("https://music.163.com", forHTTPHeaderField: "Referer")
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         // Profile fields must replace stale profile cookies imported from another client.

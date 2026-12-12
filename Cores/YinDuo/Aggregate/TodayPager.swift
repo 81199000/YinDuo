@@ -244,7 +244,7 @@ struct TodayPager: View {
     /// 横排要露的几首：正在放的那张 = 队列接下来；有现成歌的卡 = 前几首。
     private func upcoming(_ item: Item, current: Bool) -> [(offset: Int, element: YDSong)] {
         if current {
-            let q = player.queue, i = player.index
+            let q = player.queue.map(\.yd), i = player.index
             guard i + 1 < q.count else { return [] }
             return Array(q[(i + 1)...].prefix(5).enumerated()).map { (i + 1 + $0.offset, $0.element) }
         }

@@ -1,5 +1,5 @@
 #!/bin/bash
-# 聚合② 我的页：平台拖动排序纯函数 AggMineOrder.moving 单测（抽 App/Aggregate/AggMinePage.swift 编译跑）。
+# 聚合② 我的页：平台拖动排序纯函数 AggMineOrder.moving 单测（抽 Cores/YinDuo/Aggregate/AggMinePage.swift 编译跑）。
 set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d "${TMPDIR:?}/agg-mine.XXXXXX")
@@ -7,7 +7,7 @@ trap 'rm -rf "$work"' EXIT
 python3 - "$work/main.swift" <<'PY'
 from pathlib import Path
 import sys
-s = Path('App/Aggregate/AggMinePage.swift').read_text()
+s = Path('Cores/YinDuo/Aggregate/AggMinePage.swift').read_text()
 start = s.find('enum AggMineOrder')
 assert start >= 0, '缺少 AggMineOrder'
 tests = '''

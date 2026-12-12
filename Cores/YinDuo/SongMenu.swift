@@ -8,33 +8,17 @@ import SwiftUI
 //   酷狗 / 波点只能往自己建的歌单加歌，所以这里一律只列「我创建的」歌单。
 // 去歌手 / 专辑：解析成聚合歌手页的路由（AggArtistRoute），交给 MusicDock 展开面板、切到「歌手」Tab 推入。
 
+/// 音多核心那半边：YDSong 入口、下载、去歌手 / 专辑页路由。
 @MainActor
-final class SongMenuCenter: ObservableObject {
-    static let shared = SongMenuCenter()
-    /// 菜单针对的歌；nil = 菜单收起。
-    @Published var song: YDSong?
-    /// 菜单开在哪儿：滚筒（当前这首）还是列表行。
-    @Published private(set) var fromDock = false
-    /// 底栏上方的一句话提示。
-    @Published private(set) var toast: String?
-    /// 待打开的歌手 / 专辑页（MusicPanel 切到歌手 Tab，AggArtistPage 接走后置空）。
-    @Published var pendingRoute: AggArtistRoute?
-    /// 面板里推着待播清单页（外观设置 → 待播清单）。
-    /// 别处（歌词页竖排）要开评论：MusicDock 接走后置回 false。
-    @Published var commentsOpen = false
-    @Published var queueOpen = ProcessInfo.processInfo.environment["YD_QUEUE"] == "1"
-    /// 菜单一打开就进「下载」列表页（胶囊下载键长按）。
-    @Published private(set) var downloadPage = false
-    private var toastTask: Task<Void, Never>?
+final class AggMenuRoute: ObservableObject {
+    static let shared = AggMenuRoute()
+    /// 待打开的歌手 / 专辑页（面板切到歌手 Tab，AggArtistPage 接走后置空）。
+    @Published var pending: AggArtistRoute?
+}
 
+extension SongMenuCenter {
     func present(_ song: YDSong, fromDock: Bool = false, download: Bool = false) {
-        self.fromDock = fromDock
-        downloadPage = download
-        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) { self.song = song }
-    }
-
-    func dismiss() {
-        withAnimation(.spring(response: 0.3, dampingFraction: 0.9)) { song = nil }
+        present(CoreSong(song), fromDock: fromDock, download: download)
     }
 
     /// 下载一首：正在放的这首直接把已缓存好的音频存进下载，不重下；其余（或存不进的）照常联网下载。
@@ -54,19 +38,10 @@ final class SongMenuCenter: ObservableObject {
         }
     }
 
-    func say(_ text: String) {
-        toastTask?.cancel()
-        withAnimation(.snappy) { toast = text }
-        toastTask = Task {
-            try? await Task.sleep(for: .seconds(2.4))
-            guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.3)) { toast = nil }
-        }
-    }
-
     func open(_ route: AggArtistRoute) {
         dismiss()
-        pendingRoute = route
+        AggMenuRoute.shared.pending = route
+        routeToken += 1
     }
 }
 
@@ -116,14 +91,14 @@ struct SongMenuOverlay: View {
                     guard SongMenuDebug.mode != nil else { return }
                     for _ in 0..<30 {
                         try? await Task.sleep(for: .seconds(1))
-                        if let s = player.current { center.present(s, fromDock: true); return }
+                        if let s = player.current { center.present(s.yd, fromDock: true); return }
                     }
                 }
             if let song = center.song {
                 Color.black.opacity(0.35).ignoresSafeArea()
                     .onTapGesture { center.dismiss() }
                     .transition(.opacity)
-                SongMenuCard(player: player, song: song, fromDock: center.fromDock)
+                SongMenuCard(player: player, song: song.yd, fromDock: center.fromDock)
                     .id(song.id)
                     .frame(width: width)
                     .padding(.bottom, bottom)
@@ -456,7 +431,7 @@ private struct SongMenuCard: View {
     }
 
     private func upNextRow(_ i: Int) -> some View {
-        let s = player.queue[i]
+        let s = player.queue[i].yd
         return Button {
             SongMenuCenter.shared.dismiss()
             player.jump(to: i)
@@ -480,7 +455,7 @@ private struct SongMenuCard: View {
     // MARK: 下载（当前在听的列表：每行可单独下，也可勾选批量下）
 
     private var downloadSongs: [YDSong] {
-        let q = player.queue
+        let q = player.queue.map(\.yd)
         return q.isEmpty ? [song] : q
     }
 

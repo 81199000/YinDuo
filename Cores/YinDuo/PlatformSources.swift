@@ -96,28 +96,6 @@ enum PlatformSources {
     }
 }
 
-/// 非汽水平台的歌词三件套 + 选用规则。纯数据，test-lyric-translation.sh 直接编这一段。
-struct PlatformLyricText: Sendable, Equatable {
-    var lrc: String
-    var words: String
-    var translation: String
-    static let empty = PlatformLyricText(lrc: "", words: "", translation: "")
-
-    /// 走统一歌词的前提（统一闸门）：歌所在平台已登录（本地 / 未知来源不算平台），
-    /// 且网易云已登录——翻译主要来自网易云 tlyric，未登录的平台一律不发请求。
-    static func useBridge(provider: String, active: (String) -> Bool) -> Bool {
-        let own = !["qishui", "netease", "qq", "kugou", "bodian"].contains(provider) || active(provider)
-        return own && active("netease")
-    }
-
-    /// 桥接结果能用就用（有 LRC 或逐字）；全空 = nil，退回普通 LRC。
-    static func pick(lrc: String, words: String, translation: String) -> PlatformLyricText? {
-        let blank = { (s: String) in s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-        guard !blank(lrc) || !blank(words) else { return nil }
-        return PlatformLyricText(lrc: lrc, words: words, translation: translation)
-    }
-}
-
 /// 平台元信息：名字 + 品牌色点。纯数据，单测脚本也直接编这一段。
 enum PlatformBrand {
     static let order = ["qishui", "netease", "qq", "kugou", "bodian"]

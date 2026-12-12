@@ -39,7 +39,7 @@ struct TodayTab: View {
                 SectionHeader(title: "接下来 · \(player.sourceName)")
                 let upcoming = Array(player.queue.enumerated()).filter { $0.offset >= player.index }.prefix(8)
                 ForEach(upcoming, id: \.element.id) { i, s in
-                    Button { player.jump(to: i) } label: { SongRow(song: s, playing: i == player.index) }.buttonStyle(.plain).songRowMenu(s, player: player)
+                    Button { player.jump(to: i) } label: { SongRow(song: s.yd, playing: i == player.index) }.buttonStyle(.plain).songRowMenu(s.yd, player: player)
                 }
             }
             if !playlists.isEmpty { cards("为你推荐的歌单", playlists) }

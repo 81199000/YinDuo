@@ -1181,10 +1181,21 @@ struct LidDropCanvas: View {
     let font: String
     @AppStorage("lyricInk") private var inkOn = true
     @ObservedObject private var dockPanel = DockPanelState.shared
+    /// 读进来是为了开关一变就重建时间线（TimelineView 的帧间隔只在 body 重算时才更新）
+    @AppStorage(PowerSaver.key) private var powerSaver = false
+    @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+
+    private var saving: Bool { powerSaver || lowPower }
+
+    /// 有字在往下掉才 60 帧，平时 30 帧（这层只是算落字时机，空着也每帧触发整套界面刷新）；面板展开 15 帧
+    private var frameInterval: Double {
+        if dockPanel.open { return 1.0 / 15 }
+        if saving { return 1.0 / 30 }
+        return dropper.busy ? 1.0 / 60 : 1.0 / 30
+    }
 
     var body: some View {
-        // 有字在往下掉才 60 帧，平时 30 帧（这层只是算落字时机，空着也每帧触发整套界面刷新）；面板展开 15 帧
-        TimelineView(.animation(minimumInterval: dockPanel.open ? 1.0 / 15 : dropper.busy ? 1.0 / 60 : 1.0 / 30, paused: !player.animating)) { tl in
+        TimelineView(.animation(minimumInterval: frameInterval, paused: !player.animating)) { tl in
             let _ = tl.date
             let ink = inkOn ? CoverInk.ink(for: player.cover) : nil
             Canvas { ctx, _ in
@@ -1223,6 +1234,9 @@ struct LidDropCanvas: View {
             }
         }
         .allowsHitTesting(false)
+        .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange).receive(on: DispatchQueue.main)) { _ in
+            lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+        }
     }
 }
 

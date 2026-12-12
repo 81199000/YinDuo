@@ -1,4 +1,3 @@
-import CodaCore
 import SwiftUI
 
 // 音质 / 音效 / 均衡器面板（从 MusicDock.swift 拆出）
@@ -80,7 +79,7 @@ struct EffectsSheet: View {
                            premium: g.isPremium, key: g.key)
             }
             if player.gears.isEmpty && !player.reloading {
-                Text(player.hasQueue ? "正在读取这首歌的档位…" : "播放汽水歌曲时可选")
+                Text(!CoreSlots.capabilities.contains(.gears) ? "当前音源不提供音质档位" : player.hasQueue ? "正在读取这首歌的档位…" : "播放汽水歌曲时可选")
                     .font(.system(size: 13)).foregroundStyle(.secondary).padding(.vertical, 12)
             }
             Text("全景声、录音室音质不能叠加音效（汽水同规则）。高清臻音 / 超清母带只有部分歌曲有，这首没下发就不显示。")
@@ -119,7 +118,7 @@ struct EffectsSheet: View {
 
     @ViewBuilder private var effectGrid: some View {
         if !QishuiTunerNode.isAvailable {
-            Text("此版本未包含汽水音效内核")
+            Text(CoreSlots.capabilities.contains(.qishuiEffects) ? "此版本未包含汽水音效内核" : "当前音源不提供音效，可用下方均衡器")
                 .font(.system(size: 13)).foregroundStyle(.secondary).opacity(0.6)
         } else if let presets = player.effectCatalog?.visible, !presets.isEmpty {
             if !player.effectsAllowed {
@@ -147,7 +146,7 @@ struct EffectsSheet: View {
                 }
             }
         } else {
-            Text(player.hasQueue ? "正在读取汽水音效…" : "播放汽水歌曲时可用")
+            Text(!CoreSlots.capabilities.contains(.qishuiEffects) ? "当前音源不提供音效，可用下方均衡器" : player.hasQueue ? "正在读取汽水音效…" : "播放汽水歌曲时可用")
                 .font(.system(size: 13)).foregroundStyle(.secondary)
         }
     }

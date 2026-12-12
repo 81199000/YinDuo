@@ -218,6 +218,7 @@ public final class YDAggToday: ObservableObject {
         }
         blocks = next
         mergedDaily = Self.interleave(next.map(\.daily), key: { Self.songKey(title: $0.title, artist: $0.artist) })
+            .filter(Self.fusionKeep)
     }
 
     private func block(_ p: String, _ home: AggregateProviderHome, _ core: YDAggCore) -> YDAggTodayBlock {

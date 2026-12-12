@@ -32,6 +32,8 @@ enum YinDuoRemote {
 
 enum YinDuoAbout {
     static var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0" }
+    /// 显示名：音多 / 池音（各 target 的 Info.plist）。
+    static var appName: String { Bundle.main.infoDictionary?["CFBundleDisplayName"] as? String ?? "音多" }
     static var build: String { Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "0" }
 
     /// 官方抖音号「無為」（抖音号 102071606）。
@@ -283,7 +285,7 @@ struct YinDuoServicesHost: ViewModifier {
             d.set(true, forKey: "migrate.simpleLyricMode.v1")
         }
         // 秒开缓存不再给开关：一律开
-        d.set(true, forKey: WarmCache.enabledKey)
+        d.set(true, forKey: "warmCache")   // = WarmCache.enabledKey（音多核心），键名不变
         // 听歌模式染色已下线：清掉旧键
         d.removeObject(forKey: "listeningModeTint")
         d.removeObject(forKey: "listeningModeTintStrength")

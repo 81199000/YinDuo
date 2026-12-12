@@ -1,12 +1,11 @@
 import UIKit
-import CodaCore
 import PondKit
 import SwiftUI
 
 @main
 struct YinDuoApp: App {
     init() {
-        AppFonts.register(); AggDebug.bootstrap()
+        AppFonts.register(); CoreSlots.bootstrap()
         // 歌词「字体背景」改成默认关：老用户之前存过的开也一次性关掉，要用去设置里打开
         let d = UserDefaults.standard
         if !d.bool(forKey: "lyricHaloOffMigrated") { d.set(false, forKey: "lyricHalo"); d.set(true, forKey: "lyricHaloOffMigrated") }
@@ -40,6 +39,8 @@ struct YinDuoRoot: View {
     /// 展开时点水底封面捞出来的 CD 架
     @State private var shelfUp = false
     @AppStorage(ListenMode.key) private var listenMode = false
+    @AppStorage(PowerSaver.key) private var powerSaver = false
+    @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
     @ObservedObject private var sink = CoverSink.shared
     @ObservedObject private var dockPanel = DockPanelState.shared
 
@@ -63,7 +64,10 @@ struct YinDuoRoot: View {
                 // 左右半折叠（横屏，折痕竖着）：左半屏放外屏那套听歌页，右半屏鱼池
                 let sideListen = awake && lm == .lid && layout.fold && !layout.horizontalFold
                 // 鱼池只当背景（左右半折叠听歌 / 调出专辑架）：锁 30 帧
-                let _ = { controller.fpsLimit = dockPanel.open ? 15 : (sideListen || shelfUp) ? 30 : 0 }()
+                let _ = { () -> Void in
+                    let base = dockPanel.open ? 15 : (sideListen || shelfUp) ? 30 : 0
+                    controller.fpsLimit = powerSaver || lowPower ? (base == 0 ? PowerSaver.pondFPS : min(base, PowerSaver.pondFPS)) : base
+                }()
                 if awake && layout.fold && !(lm == .lid && layout.horizontalFold) && !sideListen {
                     TopPanel(player: player)
                         .frame(width: layout.lyrics.width, height: layout.lyrics.height)
@@ -203,8 +207,7 @@ struct YinDuoRoot: View {
         }
         // GeometryReader 自己也要忽略安全区，否则量到的高度少了底部 34pt → 底下一条黑边
         .ignoresSafeArea()
-        .modifier(QishuiVerificationSheet())
-        .modifier(LanLoginHost())   // 浏览器登录页（入口在「我的」账号区和设置；首次启动五家都没登录时自动弹）
+        .modifier(CoreScene(player: player))   // 核心挂在根视图上的东西：登录弹层 / 登录失效提醒 / 回前台核对登录与续下载
         .modifier(SettingsFeedbackHost())   // 问题反馈 / 我的反馈全屏表单
         .modifier(YinDuoServicesHost())     // 检查更新（兼用户数统计）、通知弹窗、一次性设置迁移
         .modifier(HingeReader(openDegrees: $hingeDeg, closed: $hingeClosed))
@@ -237,8 +240,10 @@ struct YinDuoRoot: View {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) { withAnimation { sleep.checkNightAsk(force: true) } }
             }
         }
-        .onReceive(YDQishui.shared.$isLoggedIn) { if $0 { player.startFusionIfIdle() } }
         // 进后台：鱼池/歌词/转盘全停，只留音频；回前台从当前进度接着画，过去的句子不补落
+        .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange).receive(on: DispatchQueue.main)) { _ in
+            lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+        }
         .onChange(of: scenePhase) { _, ph in
             let on = ph != .background
             // 前台不息屏（默认、无开关）；进后台交还系统。inactive（下拉通知等）不动。
@@ -246,10 +251,10 @@ struct YinDuoRoot: View {
                 UIApplication.shared.isIdleTimerDisabled = SleepClock.keepScreenAwake(foreground: ph == .active)
             }
             controller.suspended = !on
+            EffectPlayer.background = !on
             if on { CoverSink.shared.resume() }   // 后台期间攒下的水底封面/歌名落点补交给鱼池
             PondSFX.shared.appActive = on
             if player.onScreen != on { player.onScreen = on }
-            if ph == .active { YDDownload.shared.resumeAfterForeground() }   // 下载：回前台补回被挂起的传输
             if ph == .active { GripReveal.shared.poke() }   // 每次回到 App：拉条亮出来提示一下，3 秒后照常淡出
         }
     }

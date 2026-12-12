@@ -37,7 +37,7 @@ check(U.indices(index: -1, count: 3) == 0..<3, "下标异常不越界")
 check(U.indices(index: 9, count: 3).isEmpty, "下标越过队尾不崩")
 print("滚筒长按判定 + 接下来播放：\\(n) 项通过")
 '''
-m = Path('App/SongMenu.swift').read_text()
+m = Path('Cores/YinDuo/SongMenu.swift').read_text()
 us = m.find('enum SongMenuUpNext')
 assert us >= 0, '缺少 SongMenuUpNext'
 upnext = m[us:m.index('\n}\n', us) + 3]

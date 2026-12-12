@@ -592,6 +592,7 @@ final class QQMusicAuth: ObservableObject {
         } catch is CancellationError {
             return false
         } catch {
+            NSLog("YD qq 续期请求失败 %@", "\(error)")
             if cookies == saved { renewalRetryAt = Date().addingTimeInterval(Self.renewalRetryDelay) }
             return false
         }

@@ -35,12 +35,12 @@ PY
 swift "$work/main.swift"
 
 fail() { echo "✗ 接线：$1"; exit 1; }
-t=App/Aggregate/AggTodayPage.swift
+t=Cores/YinDuo/Aggregate/AggTodayPage.swift
 for v in 'AggTodayFusion(' 'AggFusionPlaylists(' 'AggModeGrid(' 'AggHotCard(' 'AggFusionCharts(open:' 'AggFusionSongs(' 'offPlatforms' 'exploreEntries'; do
   grep -q "$v" "$t" || fail "聚合 Tab 缺 $v"
 done
 grep -q 'YDAggModeStyles.shared.purgeTraces(p)' Vendor/YinDuo-core/Sources/Coda/YinDuoBridge/YDAggPurge.swift || fail "退出没清模式卡样式"
-grep -q 'AggSquareCard(list: l' App/Aggregate/AggTodayFusionViews.swift || fail "推荐歌单要复用歌单广场卡"
-grep -q 'AggChartRow(chart: c)' App/Aggregate/AggTodayFusionViews.swift || fail "榜单速览要复用排行榜行"
-grep -q 'SongRow(song: s' App/Aggregate/AggTodayFusionViews.swift || fail "新歌热播要复用 SongRow"
+grep -q 'AggSquareCard(list: l' Cores/YinDuo/Aggregate/AggTodayFusionViews.swift || fail "推荐歌单要复用歌单广场卡"
+grep -q 'AggChartRow(chart: c)' Cores/YinDuo/Aggregate/AggTodayFusionViews.swift || fail "榜单速览要复用排行榜行"
+grep -q 'SongRow(song: s' Cores/YinDuo/Aggregate/AggTodayFusionViews.swift || fail "新歌热播要复用 SongRow"
 echo "接线检查：12 项通过"

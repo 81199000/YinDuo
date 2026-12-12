@@ -24,7 +24,7 @@ struct AggArtistPage: View {
     @State private var stack: [AggArtistRoute] = []
     @State private var debugDone = false
     /// 长按菜单「去歌手页 / 去专辑页」送来的路由。
-    @ObservedObject private var songMenu = SongMenuCenter.shared
+    @ObservedObject private var songMenu = AggMenuRoute.shared
 
     var body: some View {
         VStack(spacing: 0) {
@@ -64,7 +64,7 @@ struct AggArtistPage: View {
         .task { await bridge.loadFollowed(core.platforms) }
         .task { await debugOpen() }
         .onAppear(perform: takeMenuRoute)
-        .onChange(of: songMenu.pendingRoute) { _, _ in takeMenuRoute() }
+        .onChange(of: songMenu.pending) { _, _ in takeMenuRoute() }
         .onChange(of: core.platforms) { _, ps in
             if !scope.isEmpty, !ps.contains(scope) { scope = "" }
             Task { await bridge.loadFollowed(ps) }
@@ -126,8 +126,8 @@ struct AggArtistPage: View {
     }
 
     private func takeMenuRoute() {
-        guard let r = songMenu.pendingRoute else { return }
-        songMenu.pendingRoute = nil
+        guard let r = songMenu.pending else { return }
+        songMenu.pending = nil
         if stack.last != r { stack.append(r) }
     }
 

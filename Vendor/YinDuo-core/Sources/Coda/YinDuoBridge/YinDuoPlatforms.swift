@@ -55,6 +55,65 @@ public final class YDPlatforms: ObservableObject {
 
     public func isLoggedIn(_ provider: String) -> Bool { nicknames[provider] != nil }
 
+    /// 「自动切换其他平台播放」开关（默认开）。关 = 只用本家官方音源，本家放不了就不放；融合推荐也只收本家能放的歌。
+    public static let autoBorrowKey = "autoBorrow"
+    nonisolated public static var autoBorrow: Bool { UserDefaults.standard.object(forKey: autoBorrowKey) as? Bool ?? true }
+
+    /// 本家不收费的歌（不是会员 / 付费歌）
+    func ownFree(_ song: YDSong) -> Bool {
+        guard let t = tracks[song.id] else { return false }
+        let fee = t.platformSong?.fee ?? t.fee
+        return song.provider == "netease" ? (fee == 0 || fee == 8) : fee == 0
+    }
+
+    /// 本家大概率能放：不是会员歌，或账号有会员（会员状态查不到时按能放算，不误删）。
+    public func ownPlayable(_ song: YDSong) -> Bool {
+        guard let t = tracks[song.id] else { return true }
+        let fee = t.platformSong?.fee ?? t.fee
+        let paid = song.provider == "netease" ? (fee == 1 || fee == 4) : (fee != 0 && fee != 8)
+        guard paid else { return true }
+        guard let p = MusicProvider(rawValue: song.provider),
+              let m = MusicAccountManager.shared.accounts.first(where: { $0.provider == p })?.membership?.membership
+        else { return true }
+        return m == .unknown || m.isMember
+    }
+
+    /// 刚查出登录失效、已自动退出的平台（App 弹窗提醒重新登录，看完调 `ackExpired`）。
+    @Published public private(set) var expired: [String] = []
+    private var checking: Set<String> = []
+
+    public func ackExpired() { expired = [] }
+
+    /// 逐家向官方核对登录还在不在；确认失效（不是网络不通）就退出登录并记进 `expired`。
+    /// 不信单次播放报错：播放那边只是喊一声，这里再问一遍账号接口才下结论。
+    public func checkLogins(_ only: String? = nil) async {
+        let manager = MusicAccountManager.shared
+        for item in manager.accounts where Self.providers.contains(item.provider.rawValue) && !item.credentials.isEmpty {
+            let p = item.provider.rawValue
+            if let only, only != p { continue }
+            guard checking.insert(p).inserted else { continue }
+            defer { checking.remove(p) }
+            await manager.refreshStatus(of: item)
+            guard manager.validity(for: item) == .invalid else { continue }
+            NSLog("YD 登录失效 %@，自动退出", p)
+            try? await logout(p)
+            if !expired.contains(p) { expired.append(p) }
+        }
+    }
+
+    /// 播放时官方说「登录失效」：回头核对一下这家。
+    func suspectLogin(_ raw: String, _ error: Error) {
+        let hit: Bool
+        switch error {
+        case let e as QQPlaybackError: hit = e == .loginExpired || e == .loginUnrecognized
+        case let e as KugouPlaybackError: hit = e == .loginExpired
+        case NeteaseAPIError.needLogin: hit = true
+        default: hit = false
+        }
+        guard hit, isLoggedIn(raw) else { return }
+        Task { await checkLogins(raw) }
+    }
+
     private func refresh() {
         var next: [String: String] = [:]
         for item in MusicAccountManager.shared.accounts where Self.providers.contains(item.provider.rawValue) && !item.credentials.isEmpty {
@@ -233,7 +292,10 @@ public final class YDPlatforms: ObservableObject {
                 return .init(data: try Self.urlData(track, r.url, level: r.quality))
             case .qishui: throw YDPlatformError.unsupported
             }
-        } catch { return .init(error: error) }
+        } catch {
+            suspectLogin(raw, error)
+            return .init(error: error)
+        }
     }
 
     private static func urlData(_ track: Track, _ url: String, level: AudioQuality?) throws -> SongURLData {

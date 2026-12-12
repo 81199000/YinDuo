@@ -25,17 +25,17 @@ for s in "QQMusicAdditionalLogin.wechat(" "QQMusicAdditionalLogin.createMusicApp
 done
 
 # 3b) App 界面接线：汽水「扫码/手机号」、QQ 四分段、键盘类型、入口都挂上
-grep -q 'YDQishui.shared.sendSmsCode' App/MusicSheet.swift || fail "汽水手机号页未调 sendSmsCode"
-grep -q 'YDQishui.shared.smsLogin' App/MusicSheet.swift || fail "汽水手机号页未调 smsLogin"
-grep -q '.keyboardType(.numberPad)' App/MusicSheet.swift || fail "手机号框缺 numberPad"
-grep -q '.textContentType(.oneTimeCode)' App/MusicSheet.swift || fail "验证码框缺 oneTimeCode"
-grep -q '秒后重发' App/MusicSheet.swift || fail "获取验证码缺倒计时"
-grep -q 'foregroundStyle(.red)' App/MusicSheet.swift || fail "错误未显示红字"
-grep -q 'YDQQChannel.allCases' App/PanelTabs.swift || fail "QQ 渠道分段未接"
-grep -q 'YDQQLogin.shared.scanLogin' App/PanelTabs.swift || fail "QQ 扫码未走 YDQQLogin"
-grep -q 'YDQQLogin.shared.sendPhoneCode' App/PanelTabs.swift || fail "QQ 手机号未接"
-grep -q 'canResume(channel)' App/PanelTabs.swift || fail "QQ 回前台未续等同一张码"
-for f in App/PanelTabs.swift App/Aggregate/AggMinePage.swift; do
+grep -q 'YDQishui.shared.sendSmsCode' Cores/YinDuo/MusicSheet.swift || fail "汽水手机号页未调 sendSmsCode"
+grep -q 'YDQishui.shared.smsLogin' Cores/YinDuo/MusicSheet.swift || fail "汽水手机号页未调 smsLogin"
+grep -q '.keyboardType(.numberPad)' Cores/YinDuo/MusicSheet.swift || fail "手机号框缺 numberPad"
+grep -q '.textContentType(.oneTimeCode)' Cores/YinDuo/MusicSheet.swift || fail "验证码框缺 oneTimeCode"
+grep -q '秒后重发' Cores/YinDuo/MusicSheet.swift || fail "获取验证码缺倒计时"
+grep -q 'foregroundStyle(.red)' Cores/YinDuo/MusicSheet.swift || fail "错误未显示红字"
+grep -q 'YDQQChannel.allCases' Cores/YinDuo/PanelTabs.swift || fail "QQ 渠道分段未接"
+grep -q 'YDQQLogin.shared.scanLogin' Cores/YinDuo/PanelTabs.swift || fail "QQ 扫码未走 YDQQLogin"
+grep -q 'YDQQLogin.shared.sendPhoneCode' Cores/YinDuo/PanelTabs.swift || fail "QQ 手机号未接"
+grep -q 'canResume(channel)' Cores/YinDuo/PanelTabs.swift || fail "QQ 回前台未续等同一张码"
+for f in Cores/YinDuo/PanelTabs.swift Cores/YinDuo/Aggregate/AggMinePage.swift; do
   grep -q 'QQLoginPane()' $f || fail "$f 的 QQ 入口没换成 QQLoginPane"
   grep -q 'QRLoginPane()' $f || fail "$f 的汽水入口缺 QRLoginPane"
 done

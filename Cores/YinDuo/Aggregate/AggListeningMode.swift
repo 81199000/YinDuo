@@ -128,7 +128,7 @@ struct AggListeningModeChip: View {
 enum AggListeningModeState {
     /// 当前在放的听歌模式（默认推荐 = 融合推荐，不算模式）。
     @MainActor static func activeMode(_ player: SongPlayer) -> YDScene? {
-        guard let s = player.feedScene, s.id != YDQishui.defaultScene.id else { return nil }
+        guard let s = player.feedScene?.yd, s.id != YDQishui.defaultScene.id else { return nil }
         return s
     }
 }

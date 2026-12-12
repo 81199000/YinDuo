@@ -32,9 +32,12 @@ struct PondPickerForm: View {
     var player: SongPlayer? = nil
     @AppStorage(CrossfadeChoice.storageKey) private var crossfadeRaw = CrossfadeChoice.defaultChoice.rawValue
     @AppStorage("lyricTrans") private var lyricTrans = false
+    @AppStorage(NowPlaying.carLyricsKey) private var carLyrics = false
     @AppStorage(CoverSink.storageKey) private var coverUnderwater = true
     @AppStorage(PondSFX.enabledKey) private var sfxOn = true
     @AppStorage(PondBeat.enabledKey) private var beatOn = true
+    @AppStorage(PowerSaver.key) private var powerSaver = false
+    @AppStorage(CoreSlots.autoBorrowKey) private var autoBorrow = true
     /// 面板设置 Tab 推进来的分类（只看这一类）；sheet 版 / 旧版「我的 → 外观」= nil，整张表单都显示。
     @ObservedObject private var nav = SettingsNav.shared
     private var shown: SettingsCategory? { embedded ? nav.category : nil }
@@ -65,6 +68,19 @@ struct PondPickerForm: View {
                 Toggle("切歌过渡", isOn: crossfadeOn).accessibilityIdentifier("crossfadeToggle")
             } footer: {
                 Text("上一首渐弱、下一首渐入。")
+            }
+            .settingsCategory(.play, shown: shown)
+            if CoreSlots.capabilities.contains(.borrow) { Section {
+                Toggle("自动切换其他平台播放", isOn: $autoBorrow).accessibilityIdentifier("autoBorrowToggle")
+            } footer: {
+                Text(autoBorrow ? "本家没会员或放不了时，自动借别家的音源播放，胶囊上会注明。"
+                                : "只用歌曲所在平台的官方音源，放不了就跳过；融合推荐只收你的账号能放的歌。")
+            }
+            .settingsCategory(.play, shown: shown) }
+            Section {
+                Toggle("省电模式", isOn: $powerSaver).accessibilityIdentifier("powerSaverToggle")
+            } footer: {
+                Text("鱼池和歌词动画降到 30 帧，关掉水声和跟着音乐起的波纹，只预取下一首。音质、音效不变。手机开了低电量模式时自动生效。")
             }
             .settingsCategory(.play, shown: shown)
             Group {
@@ -110,6 +126,9 @@ struct PondPickerForm: View {
                 } header: { Text("鱼池歌词") }
                 Section {
                     Toggle("显示翻译", isOn: $lyricTrans)
+                }
+                Section {
+                    Toggle("车载蓝牙歌词", isOn: $carLyrics)
                 }
                 LyricFontPicker(selection: $lyricFont)
             }

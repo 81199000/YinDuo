@@ -105,6 +105,7 @@ final class StreamingAudio: NSObject, URLSessionDataDelegate, @unchecked Sendabl
             let same = head.meta.sourceKey == src.cacheKey && (src.size == 0 || src.size == head.meta.total)
             let s = StreamingAudio(songID: ownerID, url: newFile(head.meta.ext), seconds: song.duration, headKey: headKey)
             if same, (try? s.startFromHead(head)) != nil, s.probeNow() {
+                note("\(song.id) 开头缓存命中 \(head.data.count / 1024)KB/\(head.meta.total / 1024)KB \(src.url.host ?? "-") 借\(src.borrowedFrom ?? "-")")
                 registry[headKey] = s
                 if let b = src.borrowedFrom { s.borrowed = (b, src.officialReason) }
                 s.queue.addOperation { s.attach(src, expectedKey: head.meta.sourceKey) }
@@ -211,6 +212,8 @@ final class StreamingAudio: NSObject, URLSessionDataDelegate, @unchecked Sendabl
         request()
     }
 
+    private var src0Host: String { source?.url.host ?? "-" }
+
     private func request() {
         guard let src = source, !cancelled else { return }
         var r = URLRequest(url: src.url)
@@ -237,6 +240,7 @@ final class StreamingAudio: NSObject, URLSessionDataDelegate, @unchecked Sendabl
             skipBody = received          // 服务器不认断点：从头来，前面已有的丢掉
             if total == 0 { lock.withLock { total = Int(http.expectedContentLength) } }
         default:
+            Self.note("流 HTTP \(http.statusCode) \(songID) \(src0Host)")
             completionHandler(.cancel)
             fail(YDError.unavailable)
             return
@@ -292,6 +296,7 @@ final class StreamingAudio: NSObject, URLSessionDataDelegate, @unchecked Sendabl
         }
         // 断了：从已收到的位置接着下，最多 4 次
         retries += 1
+        Self.note("流断 \(songID) 第\(retries)次 已收 \(received)/\(total) \(error.map { String(describing: $0) } ?? "-") \(src0Host)")
         guard retries <= 4 else { fail(error ?? YDError.unavailable); return }
         let delay = Double(retries)
         DispatchQueue.global().asyncAfter(deadline: .now() + delay) { [weak self] in
@@ -464,16 +469,42 @@ enum StreamHead {
 /// 没会员时的提示：借别家音源要明说（别让人以为破解了会员），放不了要指去官方 App 开会员
 enum MembershipHint {
     static func needsVIP(_ reason: String?) -> Bool {
+        guard let r = reason, !needsLogin(r) else { return false }
+        return ["会员", "权限", "VIP", "vip", "购买", "付费", "试听"].contains { r.contains($0) }
+    }
+    /// 登录过期/没被认出：充了会员也会被当成没登录，要提示重新登录而不是开会员
+    static func needsLogin(_ reason: String?) -> Bool {
         guard let r = reason else { return false }
-        return ["会员", "权限", "VIP", "vip", "购买", "付费"].contains { r.contains($0) }
+        return ["登录已失效", "重新登录", "登录未被识别", "登录已过期", "需要登录"].contains { r.contains($0) }
+    }
+    /// 胶囊上 5 秒的本家状态短语：按官方实际给的原因说，不笼统写「放不了」
+    static func chip(_ reason: String?) -> String {
+        guard let r = reason, !r.isEmpty else { return "官方没给音源" }
+        if needsLogin(r) { return "登录过期" }
+        let rules: [([String], String)] = [
+            (["试听"], "无会员"),
+            (["没有播放权限（需会员、购买专辑或无版权）"], "无播放权限"),
+            (["会员", "VIP", "vip"], "无会员"),
+            (["购买", "付费专辑", "付费"], "需购买"),
+            (["权限"], "无播放权限"),
+            (["版权", "下架"], "无版权"),
+            (["风险", "-460", "风控", "验证"], "被风控"),
+            (["超时"], "超时"),
+            (["没有网络", "网络连接", "无法连接", "找不到服务器"], "连不上"),
+            (["没有返回播放地址", "没有地址", "暂时拿不到音源"], "没给地址"),
+            (["被拒绝"], "被拒绝"),
+        ]
+        for (keys, label) in rules where keys.contains(where: { r.contains($0) }) { return label }
+        return "官方没给音源"
     }
     static func borrowed(own: String, from: String, reason: String?) -> String {
         let name = PlatformBrand.name(own)
         // 底栏只放得下一行：用「|」分两句轮播
         let short = name.replacingOccurrences(of: "音乐", with: "")
         let from = from.replacingOccurrences(of: "音乐", with: "")
+        if needsLogin(reason) { return "\(short)登录过期了，借\(from)的音源在放|去 设置 › 账号 重新登录\(short)" }
         if needsVIP(reason) { return "\(short)没会员，借\(from)的音源在放|听正版请去\(short) App 开会员" }
-        return "\(short)放不了这首，借\(from)音源在放"
+        return "\(short)\(chip(reason))，借\(from)音源在放"
     }
     /// 缓存 / 已下载的歌也要照实说：记住这首当初是借谁的
     private static let store = "yd.borrowedFrom"
@@ -488,6 +519,9 @@ enum MembershipHint {
         return (v[0], v[1].isEmpty ? nil : v[1])
     }
     static func failed(_ why: String, provider: String) -> String {
-        needsVIP(why) ? "\(why)。请去\(PlatformBrand.name(provider)) App 开通会员后再听" : why
+        if needsLogin(why) { return "\(PlatformBrand.name(provider))登录过期了，请到 设置 › 账号 重新登录" }
+        return needsVIP(why) ? "\(why)。请去\(PlatformBrand.name(provider)) App 开通会员后再听" : why
     }
 }
+
+extension StreamingAudio: AudioStreamHandle {}
