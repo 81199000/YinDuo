@@ -33,6 +33,15 @@ protocol ExternalPlayback: AnyObject {
     func pause()
     func seek(_ t: Double)
     func stop()
+    /// 把下一首提前塞进系统播放器自己的队列，让它预缓冲（切歌不用再等 prepareToPlay）。
+    func enqueueNext(id: String) async
+    /// 系统播放器此刻正在放的条目 id（系统自己无缝切到下一首时，用它发现切歌了）。
+    var currentEntryID: String? { get }
+}
+
+extension ExternalPlayback {
+    func enqueueNext(id: String) async {}
+    var currentEntryID: String? { nil }
 }
 
 /// 播放核心：音多核心（多平台聚合）/ 官方核心（Apple Music 等）各实现一份。

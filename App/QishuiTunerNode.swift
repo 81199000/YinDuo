@@ -1,5 +1,6 @@
 import AVFoundation
 import AudioToolbox
+import CoreAudio
 import os
 
 // 汽水音效内核（Packages/QishuiTuner）不随开源源码发布，是可选依赖：

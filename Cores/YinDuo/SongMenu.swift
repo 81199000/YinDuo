@@ -176,6 +176,14 @@ private struct SongMenuCard: View {
         .liquidGlass(RoundedRectangle(cornerRadius: 28, style: .continuous))
         .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
         .animation(.snappy, value: page)
+        // 子页（加入歌单/新建/歌手/接下来播放/下载）：整张卡向右划 = 返回主页；滑块等控件上的横拉不算（它们自己先吃手势）
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 24, coordinateSpace: .local)
+                .onEnded { v in
+                    guard page != .main, v.translation.width > 80, abs(v.translation.width) > abs(v.translation.height) * 1.5 else { return }
+                    page = .main; error = nil
+                }
+        )
         .task {
             if mine.sections.isEmpty { await menu.refreshPlaylists() }
             for p in menu.platforms where p != song.provider { _ = menu.availability(song, on: p) }

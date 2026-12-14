@@ -7,6 +7,8 @@
 //
 
 import AVFoundation
+import AudioToolbox
+import CoreAudio
 
 enum AudioConvertStatus: Int32 {
     case done = 100

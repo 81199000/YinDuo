@@ -136,7 +136,7 @@ struct SettingsNoticesPage: View {
                     }
                     ForEach(notices.items) { n in card(n) }
                 }
-                DouyinCard()
+                if CoreSlots.showPersonalLinks { DouyinCard() }
             }
             .padding(.horizontal, 16).padding(.bottom, 16)
         }
@@ -220,18 +220,22 @@ struct SettingsAboutPage: View {
                 }
                 .padding(.top, 10)
 
-                updateCard
-                DouyinCard()
+                if CoreSlots.showPersonalLinks { updateCard }
+                if CoreSlots.showPersonalLinks { DouyinCard() }
 
                 VStack(spacing: 0) {
-                    info("抖音号", YinDuoAbout.douyinID, copy: true)
-                    Divider().overlay(.white.opacity(0.08)).padding(.leading, 16)
+                    if CoreSlots.showPersonalLinks {
+                        info("抖音号", YinDuoAbout.douyinID, copy: true)
+                        Divider().overlay(.white.opacity(0.08)).padding(.leading, 16)
+                    }
                     info("支持平台", CoreSlots.supportedPlatforms)
                     Divider().overlay(.white.opacity(0.08)).padding(.leading, 16)
                     info("账号凭证", "只存在本机，不上传")
                     Divider().overlay(.white.opacity(0.08)).padding(.leading, 16)
-                    link("源码", "github.com/81199000/YinDuo", YinDuoAbout.sourceURL, id: "about.source")
-                    Divider().overlay(.white.opacity(0.08)).padding(.leading, 16)
+                    if CoreSlots.showPersonalLinks {
+                        link("源码", "github.com/81199000/YinDuo", YinDuoAbout.sourceURL, id: "about.source")
+                        Divider().overlay(.white.opacity(0.08)).padding(.leading, 16)
+                    }
                     Button {
                         SettingsNav.shared.category = nil
                         OpsTourReplay.request()
@@ -248,16 +252,16 @@ struct SettingsAboutPage: View {
                 }
                 .liquidGlass(RoundedRectangle(cornerRadius: 20, style: .continuous))
 
-                otherApps
+                if CoreSlots.showPersonalLinks { otherApps }
 
-                Text("音多只调用各平台官方网页接口，播放的都是平台给的普通文件，不破解任何加密格式。歌曲版权归各平台及权利人所有。")
+                Text(CoreSlots.aboutDisclaimer)
                     .font(.system(size: 12)).foregroundStyle(.white.opacity(0.4)).multilineTextAlignment(.center)
                     .padding(.horizontal, 10)
             }
             .padding(.horizontal, 16).padding(.bottom, 20)
         }
         .scrollIndicators(.hidden)
-        .task { if update.checkedAt == nil { await update.check() } }
+        .task { if CoreSlots.showPersonalLinks, update.checkedAt == nil { await update.check() } }
     }
 
     private var updateCard: some View {

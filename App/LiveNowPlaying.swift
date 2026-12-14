@@ -1,3 +1,4 @@
+#if !targetEnvironment(macCatalyst)
 import ActivityKit
 import UIKit
 
@@ -139,3 +140,8 @@ enum LiveNowPlaying {
         }
     }
 }
+#else
+// Mac 上没有灵动岛 / 实时活动：留空壳，调用方不用改
+import UIKit
+@MainActor enum LiveNowPlaying { static func sync(_ p: SongPlayer) {} }
+#endif

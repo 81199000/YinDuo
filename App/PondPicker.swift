@@ -38,6 +38,7 @@ struct PondPickerForm: View {
     @AppStorage(PondBeat.enabledKey) private var beatOn = true
     @AppStorage(PowerSaver.key) private var powerSaver = false
     @AppStorage(CoreSlots.autoBorrowKey) private var autoBorrow = true
+    @AppStorage(SongPlayer.autoPlayOnLaunchKey) private var autoPlayOnLaunch = true
     /// 面板设置 Tab 推进来的分类（只看这一类）；sheet 版 / 旧版「我的 → 外观」= nil，整张表单都显示。
     @ObservedObject private var nav = SettingsNav.shared
     private var shown: SettingsCategory? { embedded ? nav.category : nil }
@@ -66,8 +67,10 @@ struct PondPickerForm: View {
                     }
                 }
                 Toggle("切歌过渡", isOn: crossfadeOn).accessibilityIdentifier("crossfadeToggle")
+                Toggle("打开时自动播放", isOn: $autoPlayOnLaunch).accessibilityIdentifier("autoPlayOnLaunchToggle")
             } footer: {
-                Text("上一首渐弱、下一首渐入。")
+                Text(autoPlayOnLaunch ? "上一首渐弱、下一首渐入。打开 App 时接着上次的歌自动播放。"
+                                      : "上一首渐弱、下一首渐入。打开 App 只显示上次的歌，不自动出声，点播放再放。")
             }
             .settingsCategory(.play, shown: shown)
             if CoreSlots.capabilities.contains(.borrow) { Section {
@@ -96,7 +99,7 @@ struct PondPickerForm: View {
                               systemImage: "photo.on.rectangle")
                     }
                     .disabled(savingBed)
-                    Button { showWall = true } label: { Label("壁纸广场", systemImage: "square.grid.2x2") }
+                    if CoreSlots.capabilities.contains(.platformBadge) { Button { showWall = true } label: { Label("壁纸广场", systemImage: "square.grid.2x2") } }
                 }
                 Section {
                     Toggle("水底封面", isOn: $coverUnderwater)

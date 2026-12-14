@@ -28,8 +28,9 @@ struct YinDuoPanelContent: View {
     /// 聚合版：顶部仍是四个 Tab，下方整块交给 App/Aggregate/ 的页面（页面自己管滚动 / 内边距 / 详情导航）。
     private var aggregate: some View {
         VStack(spacing: 0) {
-            TabStrip(tab: $tab).padding(.horizontal, 14).padding(.top, 2).padding(.bottom, 8)
             aggregateBody
+            // Tab 条放在下面：手指在面板底部，点 Tab 不用够到最上面
+            TabStrip(tab: $tab).frame(maxWidth: 440).frame(maxWidth: .infinity).padding(.horizontal, 14).padding(.top, 6).padding(.bottom, 6)
         }
         .scrollIndicators(.hidden)
         .onAppear { if let t = AggDebug.tab { tab = t }; if songMenu.pending != nil { tab = .artist } }
@@ -63,7 +64,7 @@ struct YinDuoPanelContent: View {
                 .padding(.horizontal, 20).padding(.top, 8).padding(.bottom, 4)
                 ScrollView { detailView(detail).padding(.horizontal, 16).padding(.bottom, 12) }
             } else {
-                TabStrip(tab: $tab).padding(.horizontal, 14).padding(.top, 2).padding(.bottom, 8)
+                TabStrip(tab: $tab).frame(maxWidth: 440).frame(maxWidth: .infinity).padding(.horizontal, 14).padding(.top, 2).padding(.bottom, 8)
                 ScrollView {
                     Group {
                         // 搜索：任一平台登录即可；今天 / 歌手仍是汽水的推荐与歌手库。

@@ -4,6 +4,7 @@ import SwiftUI
 
 @main
 struct YinDuoApp: App {
+    @UIApplicationDelegateAdaptor(CoreSlots.AppDelegate.self) private var appDelegate
     init() {
         AppFonts.register(); CoreSlots.bootstrap()
         // 歌词「字体背景」改成默认关：老用户之前存过的开也一次性关掉，要用去设置里打开
@@ -93,7 +94,7 @@ struct YinDuoRoot: View {
                 // 听歌模式（展开）：直接用半折叠这块上半屏，铺满整屏，字不掉水。跟鱼池歌词选哪种无关
                 let listen = listenMode && !layout.fold
                 if awake && !listen && (lm == .karaoke || lm == .scroll) {
-                    LineLyrics(mode: lm, player: player, font: lyricFont, band: band, size: geo.size)
+                    LineLyrics(mode: lm, player: player, font: lyricFont, band: band, size: geo.size, fillGap: layout.fold)
                 }
                 // 鱼池中间歌词：唱完的字从中间那行原地掉进水里
                 let centerDrop = awake && !listen && !layout.fold && lm == .karaoke
@@ -208,10 +209,15 @@ struct YinDuoRoot: View {
         // GeometryReader 自己也要忽略安全区，否则量到的高度少了底部 34pt → 底下一条黑边
         .ignoresSafeArea()
         .modifier(CoreScene(player: player))   // 核心挂在根视图上的东西：登录弹层 / 登录失效提醒 / 回前台核对登录与续下载
+        .overlay(alignment: .top) { PlayFailBannerView() }   // 放不了时的醒目提示（面板盖着时底栏小字看不到）
         .modifier(SettingsFeedbackHost())   // 问题反馈 / 我的反馈全屏表单
         .modifier(YinDuoServicesHost())     // 检查更新（兼用户数统计）、通知弹窗、一次性设置迁移
         .modifier(HingeReader(openDegrees: $hingeDeg, closed: $hingeClosed))
         .onAppear {
+            CoreSlots.debugAutoplay(player)
+            #if targetEnvironment(macCatalyst)
+            MacWindow.configure()
+            #endif
             UIApplication.shared.isIdleTimerDisabled = SleepClock.keepScreenAwake(foreground: true)   // 启动在前台：不息屏
             controller.onEvent = { e in MainActor.assumeIsolated { PondSFX.shared.handle(e) } }
             CoverSink.shared.attach(controller)

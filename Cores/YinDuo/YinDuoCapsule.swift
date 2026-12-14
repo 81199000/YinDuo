@@ -137,8 +137,10 @@ struct CapsuleActions: View {
                     .lineLimit(1).fixedSize()
             }
         }
-        .frame(width: counted ? CapsuleActions.slotW : CapsuleActions.iconW,
-               height: DockTrackLayout.lineRow, alignment: .leading)
+        // 有数字的格子最宽 slotW、窄屏按实际内容收缩；下载键始终保住整个图标宽，不被行右缘裁掉
+        .frame(minWidth: counted ? 0 : CapsuleActions.iconW, maxWidth: counted ? CapsuleActions.slotW : CapsuleActions.iconW,
+               minHeight: DockTrackLayout.lineRow, maxHeight: DockTrackLayout.lineRow, alignment: .leading)
+        .layoutPriority(counted ? 0 : 1)
         // 可点范围往上伸满胶囊上沿那段空白（拉条已挪到胶囊外），往下不动（下面是进度条）
         .padding(.top, 16)
         .contentShape(Rectangle())

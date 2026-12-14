@@ -1,5 +1,6 @@
 import AVFoundation
 import AudioToolbox
+import CoreAudio
 import os
 
 /// 切歌过渡用的逐采样增益节点（进程内 AUv3），每个播放槽一个，接在 AVAudioPlayerNode 后面。

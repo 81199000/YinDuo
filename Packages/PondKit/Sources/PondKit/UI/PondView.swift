@@ -345,7 +345,11 @@ public final class PondMTKView: MTKView, MTKViewDelegate {
         self.controller = controller
         let r = PondRenderer(colorFormat: .bgra8Unorm)
         // 水下那层（池底 + 鱼）隔着水面折射本来就是软的：按 3/4 分辨率画，像素少 44%
+        #if targetEnvironment(macCatalyst)
+        r?.underScale = 1.0      // Mac 窗口大、屏幕清晰：水下层不再降采样，否则放大后发糊
+        #else
         r?.underScale = 0.75
+        #endif
         r?.coverAnimator = controller.cover
         r?.reflection = controller.reflection
         renderer = r

@@ -185,6 +185,8 @@ final class SongPlayer: NSObject, ObservableObject {
     private var feedLoading = false
     private var prepared: [String: Task<NowSong, Error>] = [:]
     private var playTask: Task<Void, Never>?
+    /// 外部播放（Apple Music）的加载任务：只留最新一个，切歌时取消旧的——否则两首同时抢系统播放器队列，互相打断后各自重试，一等就是十几秒。
+    private var externalTask: Task<Void, Never>?
     /// 连续放不了几首（装上一首就清零）。到核心给的上限（failureDecision）就停下说明，不再一首首往下跳。
     private var failStreak = 0
     /// 一首因「平台已退出、别家没有」放不了时，往后一起查几首。
@@ -281,7 +283,13 @@ final class SongPlayer: NSObject, ObservableObject {
     /// 秒开：队列空、秒开缓存里有歌 → **随机起一首**立刻出声，不等联网；
     /// 同时后台拉汽水推荐流，拉到的接在它后面 —— **下一首就是推荐的歌**。
     /// 推荐没拉到（汽水没登录 / 断网）才把其余缓存歌补到队尾，不报错。
+    /// 设置 › 播放「启动时自动播放」关掉时：启动那一次只载入歌曲（封面、歌词、胶囊都在），不出声。
+    static let autoPlayOnLaunchKey = "autoPlayOnLaunch"
+    /// 下一次装上歌不自动播（一次性，装上就清）
+    private var holdUntil: Date?
+
     func startFusionIfIdle() {
+        if !hasQueue, !UserDefaults.standard.bool(forKey: Self.autoPlayOnLaunchKey, default: true) { holdUntil = Date().addingTimeInterval(30) }
         if !hasQueue {
             if let pick = core.warmStartPick() {
                 failStreak = 0
@@ -376,13 +384,37 @@ final class SongPlayer: NSObject, ObservableObject {
         applyLyrics(song)
         qualityLabel = "Apple Music"
         isPlaying = false
-        Task {
+        // 封面 / 歌词后补（Apple Music：不堵出声）。拉到时若已换歌就丢弃
+        let tid = current?.trackID
+        if let later = song.lyricLater {
+            Task { [weak self] in
+                let l = await later.value
+                guard let self, self.isExternal, self.current?.trackID == tid else { return }
+                var now = song; now.lrc = l.lrc; now.words = l.words; now.translation = l.translation; now.lyricLater = nil
+                self.applyLyrics(now)
+                NowPlaying.update(self)
+            }
+        }
+        if let later = song.coverLater {
+            Task { [weak self] in
+                let c = await later.value
+                guard let self, self.isExternal, self.current?.trackID == tid, let c else { return }
+                self.cover = c
+                NowPlaying.update(self)
+            }
+        }
+        externalTask?.cancel()
+        externalTask = Task {
             do {
                 try await ext.load(id: id, autoplay: autoplay)
+                guard !Task.isCancelled else { return }
                 isPlaying = autoplay
+                enqueueNextExternal()
             } catch {
+                if error is CancellationError || Task.isCancelled { return }   // 被新的一首顶掉了：不报错、不弹横幅
                 core.note("外部播放放不了 id=\(id)：\(error)")
                 errorText = "「\(song.title)」放不了：\(error.localizedDescription)"
+                PlayFailBanner.shared.show("「\(song.title)」放不了", error.localizedDescription)
             }
             NowPlaying.update(self)
         }
@@ -528,7 +560,10 @@ final class SongPlayer: NSObject, ObservableObject {
                     fade = min(fade, max(0.05, (player?.renderedRemaining ?? fade) - 0.03))
                     load(now, autoplay: isPlaying, fade: isPlaying ? fade : 0)   // 起交叉那一刻用户按了暂停：装上不自动放
                 } else {
-                    load(now, fade: fade)
+                    // 只管启动那一次：30 秒内装上的第一首；之后用户自己点的歌照常播
+                    let hold = holdUntil.map { $0 > Date() } ?? false
+                    holdUntil = nil
+                    load(now, autoplay: !hold, fade: fade)
                 }
                 loadedID = song.id
                 warmRememberedID = nil
@@ -808,6 +843,8 @@ final class SongPlayer: NSObject, ObservableObject {
     private func prefetchAhead() {
         // 省电：只预取下一首（少开一路下载）
         for j in index + 1...index + (PowerSaver.on ? 1 : 2) where queue.indices.contains(j) { _ = prepare(queue[j]) }
+        // Apple Music 的预取很轻（只是查资料+封面+歌词），多看一首，连点下一首也命中
+        if !PowerSaver.on, core.external != nil, queue.indices.contains(index + 3) { _ = prepare(queue[index + 3]) }
         let keep = Set(Self.window(queue, index).map(\.id)).union(browseWarm)
         for (k, t) in prepared where !keep.contains(k) { t.cancel(); prepared[k] = nil; readyIDs.remove(k) }
         core.keepPrefetch(keep.union(current.map { [$0.id] } ?? []))   // 预取窗口外的边下边播停掉、删临时文件
@@ -915,12 +952,28 @@ final class SongPlayer: NSObject, ObservableObject {
         jump(to: index + 1, transition: .natural(sec))
     }
 
+    /// 把队列里下一首（同是外部播放的）塞进系统播放器队列，让系统提前缓冲。
+    private func enqueueNextExternal() {
+        guard let ext = core.external, queue.indices.contains(index + 1) else { return }
+        let next = queue[index + 1]
+        Task { await ext.enqueueNext(id: next.trackID) }
+    }
+
     /// 外部播放没有播放结束回调：看系统播放器停了且进度到尾，就接下一首。
+    private var userToggleAt = Date.distantPast
     private func externalTick() {
         guard let ext = core.external else { return }
         // 以系统播放器的真实状态为准：它在放，界面（歌词 / 鱼池时间轴）就必须是「在放」
-        if ext.isRunning, !isPlaying, loadingText == nil, errorText == nil { isPlaying = true; NowPlaying.update(self) }
+        // 用户刚点暂停/播放的 1.5 秒内不采信系统状态：系统播放器状态落后一拍，会把刚设好的「已暂停」又改回「在放」
+        if ext.isRunning, !isPlaying, loadingText == nil, errorText == nil, Date().timeIntervalSince(userToggleAt) > 1.5 { isPlaying = true; NowPlaying.update(self) }
         guard isPlaying, isCurrentTrackLoaded, externalDuration > 3 else { externalEndSeen = 0; return }
+        // 系统自己无缝切到了队列里预缓冲好的下一首：我们跟上（load 发现系统已在这首，只更新界面/歌词）
+        if let eid = ext.currentEntryID, hasQueue, queue.indices.contains(index + 1), queue[index + 1].trackID == eid,
+           current?.trackID != eid {
+            externalEndSeen = 0
+            jump(to: index + 1, transition: .ended)
+            return
+        }
         let near = ext.currentTime >= externalDuration - 1.0
         if near, !ext.isRunning { externalEndSeen += 1 } else { externalEndSeen = 0 }
         if externalEndSeen >= 3 {
@@ -988,11 +1041,11 @@ final class SongPlayer: NSObject, ObservableObject {
     }
 
     func play() {
-        if isExternal { core.external?.play(); isPlaying = true; NowPlaying.update(self); return }
+        if isExternal { userToggleAt = Date(); core.external?.play(); isPlaying = true; NowPlaying.update(self); return }
         player?.play(); isPlaying = player?.isPlaying ?? false; NowPlaying.update(self)
     }
     func pause() {
-        if isExternal { core.external?.pause(); isPlaying = false; NowPlaying.update(self); return }
+        if isExternal { userToggleAt = Date(); core.external?.pause(); isPlaying = false; NowPlaying.update(self); return }
         player?.pause(); isPlaying = false; NowPlaying.update(self)
     }
 
@@ -1108,5 +1161,12 @@ enum NowPlaying {
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         LiveNowPlaying.sync(p)
+    }
+}
+
+extension UserDefaults {
+    /// 没设置过时返回默认值（`bool(forKey:)` 没设置过是 false）。
+    func bool(forKey key: String, default value: Bool) -> Bool {
+        object(forKey: key) == nil ? value : bool(forKey: key)
     }
 }

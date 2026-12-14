@@ -1,3 +1,4 @@
+#if !targetEnvironment(macCatalyst)
 import ActivityKit
 import AppIntents
 import Foundation
@@ -43,3 +44,4 @@ struct YDLivePreviousIntent: LiveActivityIntent {
     init() {}
     @MainActor func perform() async throws -> some IntentResult { YDLiveControl.handler?(.previous); return .result() }
 }
+#endif

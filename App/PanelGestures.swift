@@ -122,6 +122,10 @@ final class PanelGestureCoordinator: NSObject, UIGestureRecognizerDelegate {
         p.delegate = self
         p.maximumNumberOfTouches = 1
         p.name = "PanelGesture"
+        #if targetEnvironment(macCatalyst)
+        // Mac：触控板两指 / 滚轮也算拖动——列表滚到顶后再下滑，就和手指下拉一样把面板收起来
+        p.allowedScrollTypesMask = [.continuous, .discrete]
+        #endif
         return p
     }()
 
@@ -167,6 +171,8 @@ final class PanelGestureCoordinator: NSObject, UIGestureRecognizerDelegate {
         let dx = abs(t.x) + abs(t.y) < 2 ? v.x : t.x
         let dy = abs(t.x) + abs(t.y) < 2 ? v.y : t.y
         mode = PanelGestureRules.mode(dx: dx, dy: dy, backEnabled: c.backEnabled, inScroll: sv != nil, atTop: top)
+        // 手指按在滑块（UISlider：音量/强度等）上：横拉是调滑块，不算返回
+        if mode == .back, Self.touchesSlider(at: start, in: host) { mode = .none }
         if mode == .back, let shelf = Self.horizontalShelf(at: start, in: host),
            PanelGestureRules.shelfKeepsSwipe(offsetX: shelf.contentOffset.x, insetLeft: shelf.adjustedContentInset.left) {
             mode = .none
@@ -233,6 +239,16 @@ final class PanelGestureCoordinator: NSObject, UIGestureRecognizerDelegate {
         case .back: c.onBack(max(0, t.x - base.x))
         case .none, .watch: break
         }
+    }
+
+    /// 手指落点在不在滑块上（命中链里有 UISlider）。SwiftUI 的 Slider 底层就是 UISlider。
+    static func touchesSlider(at point: CGPoint, in host: UIView) -> Bool {
+        var v = host.hitTest(point, with: nil)
+        while let cur = v, cur !== host {
+            if cur is UISlider { return true }
+            v = cur.superview
+        }
+        return false
     }
 
     /// 手指下的横向货架（从命中视图往上找第一个只横向滚的列表）。

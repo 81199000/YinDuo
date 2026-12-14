@@ -135,17 +135,25 @@ struct TodayPager: View {
         .overlay(alignment: .trailing) { counter(list.count, at: i).padding(.trailing, min(radius, height / 2) * 0.35 + 4) }
         .contentShape(Rectangle())
         .gesture(DragGesture(minimumDistance: 8)
-            .onChanged { v in
-                let atEdge = (v.translation.height > 0 && i == 0) || (v.translation.height < 0 && i >= list.count - 1)
-                drag = atEdge ? v.translation.height * 0.25 : max(-height, min(height, v.translation.height))
-            }
-            .onEnded { v in
-                let y = v.predictedEndTranslation.height
-                var next = i
-                if y < -height * 0.4 { next = min(list.count - 1, i + 1) }
-                if y > height * 0.4 { next = max(0, i - 1) }
-                withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) { curID = list[next].id; drag = 0 }
-            })
+            .onChanged { v in stripDrag(v.translation.height, list: list, at: i) }
+            .onEnded { v in stripEnd(v.predictedEndTranslation.height, list: list, at: i) })
+        #if targetEnvironment(macCatalyst)
+        // Mac：触控板两指 / 鼠标滚轮上下滑 = 手机上手指上下滑，同样跟手 + 松手翻卡
+        .macScroll(change: { t in stripDrag(t.height, list: list, at: i) },
+                   end: { t in stripEnd(t.height * 1.6, list: list, at: i) })
+        #endif
+    }
+
+    private func stripDrag(_ y: CGFloat, list: [Item], at i: Int) {
+        let atEdge = (y > 0 && i == 0) || (y < 0 && i >= list.count - 1)
+        drag = atEdge ? y * 0.25 : max(-height, min(height, y))
+    }
+
+    private func stripEnd(_ y: CGFloat, list: [Item], at i: Int) {
+        var next = i
+        if y < -height * 0.4 { next = min(list.count - 1, i + 1) }
+        if y > height * 0.4 { next = max(0, i - 1) }
+        withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) { curID = list[next].id; drag = 0 }
     }
 
     /// 当前停的那张在列表里的位置；没选过 / 那张没了 → 正在放的那张，再没有就第一张

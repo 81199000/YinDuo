@@ -49,6 +49,7 @@ struct AggMinePage: View {
                             accounts
                             if core.platforms.isEmpty { AggLoginHint { withAnimation(.snappy) { accountsOpen = true } } }
                             tiles
+                            if !core.platforms.isEmpty { AggTasteExportRow() }
                         } right: {
                             playlistWall
                         }
@@ -60,6 +61,7 @@ struct AggMinePage: View {
                                 AggLoginHint { withAnimation(.snappy) { accountsOpen = true } }
                             } else {
                                 tiles
+                                AggTasteExportRow()
                                 playlistWall
                             }
                         }

@@ -129,6 +129,8 @@ struct LineLyrics: View {
     let font: String
     let band: CGRect
     let size: CGSize
+    /// 折叠屏：唱完的字没有落水层接着，句间空档歌词区会整块黑掉，所以空档里直接把下一句顶上来
+    var fillGap = false
     /// 设置里「显示翻译」：开了在原句下加一行小字翻译
     @AppStorage("lyricTrans") private var showTrans = false
 
@@ -150,8 +152,8 @@ struct LineLyrics: View {
     private func karaoke(_ t: Double) -> some View {
         let lines = player.lines
         // 唱完（过了句尾）这句就交给落字层往水里掉，这里不再显示
-        if let i = lines.firstIndex(where: { t < $0.end }), lines[i].start - 0.25 <= t {
-            let p = singProgress(lines, i, t)
+        if let i = lines.firstIndex(where: { t < $0.end }), fillGap || lines[i].start - 0.25 <= t {
+            let p = lines[i].start - 0.25 <= t ? singProgress(lines, i, t) : 0
             let fs = PondCenterLyric.fontSize(lines[i].text, font: font, band: band)
             VStack(spacing: 14) {
                 VStack(spacing: 6) {

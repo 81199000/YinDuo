@@ -353,6 +353,15 @@ struct LyricLid: View {
     /// 封面流这一把拖动归哪种（方向锁定时定下来，nil = 还没定）
     @State private var flowIntent: FoldFlowModeRules.DragIntent?
     @State private var stageID = UUID()
+    /// 听歌模式歌词区上下滑：这一把拖动是不是在擦洗歌词；选中的那句（松手跳过去）
+    @State private var lyricScrub = false
+    @State private var scrubIdx: Int?
+    @State private var scrubBase = 0
+    #if targetEnvironment(macCatalyst)
+    @State private var macLastSnap: DragSnap?
+    @State private var macPointer: CGPoint = .zero
+    #endif
+    private static let scrubLineH: CGFloat = 46
     /// 浏览态往下按中间那张：手指往下走了多少（pt）
     @State private var flowDropY: CGFloat = 0
     /// 回播放态时光标不在正在放的那首：先按「还停在光标那张」摆，再弹回正在放的那首（几张）
@@ -390,7 +399,7 @@ struct LyricLid: View {
             // 面板展开时歌词大半被盖住：降到 15 帧（玻璃身后的画面每动一帧，整块玻璃就要重采样一次）
             TimelineView(.animation(minimumInterval: dockPanel.open ? 1.0 / 15 : 1.0 / 30, paused: !player.animating || hideLyric)) { tl in
                 let _ = tl.date
-                let t = player.currentTime
+                let t = scrubIdx.flatMap { player.lines.indices.contains($0) ? player.lines[$0].start + 0.02 : nil } ?? player.currentTime
                 let hushed = flowStage ? flowMode.hush.apply(player.lines, t: t) : player.lines
                 ZStack(alignment: .topLeading) {
                     template.render(.make(lines: hushed, t: t, geo: geo, font: font))
@@ -501,6 +510,7 @@ struct LyricLid: View {
             guard !dragging else { return }
             // 拖动被系统取消（onEnded 不会来）时把卡片弹回；正常松手由 onEnded 处理，这里晚一拍再看
             DispatchQueue.main.async {
+                if lyricScrub { lyricScrub = false; scrubIdx = nil }
                 foldSwipeAxis = nil
                 guard !foldSwipeDragging, !foldSwipeBusy else { return }
                 if flowDragX != 0 { snapBackFlowSwipe() }
@@ -510,6 +520,13 @@ struct LyricLid: View {
             }
         }
         .gesture(foldInteraction, isEnabled: foldH != nil)
+        #if targetEnvironment(macCatalyst)
+        // Mac：触控板两指 / 滚轮 = 手机上的拖动。上下 = 擦洗歌词（松手快进快退），左右 = 翻专辑
+        .macScroll(idle: 0.3, begin: { foldSwipeAxis = nil },
+                   change: { t in macScrollChanged(t) },
+                   end: { t in macScrollEnded(t) })
+        .onContinuousHover { phase in if case .active(let p) = phase { macPointer = p } }
+        #endif
         .onAppear { closeLidDetails() }
         .onChange(of: state.open) { _, _ in closeLidDetails() }
         .background(ScreenCornerReader(radius: $screenRadius).allowsHitTesting(false))
@@ -524,26 +541,84 @@ struct LyricLid: View {
 
     static let foldSwipeSpring = Animation.spring(response: 0.42, dampingFraction: 0.86)
 
+    /// 手指拖动的快照：真手势和 Mac 触控板 / 滚轮都转成它，走同一套逻辑（同样的跟手、收拢、吸附动画）
+    struct DragSnap {
+        var translation: CGSize
+        var startLocation: CGPoint
+        var predictedEndTranslation: CGSize
+        init(_ v: DragGesture.Value) { translation = v.translation; startLocation = v.startLocation; predictedEndTranslation = v.predictedEndTranslation }
+        init(translation: CGSize, start: CGPoint, predicted: CGSize) { self.translation = translation; startLocation = start; predictedEndTranslation = predicted }
+    }
+
     private var foldInteraction: some Gesture {
         // 先用与原盖板一致的 4pt 容差区分点按和拖动，再判方向和距离。
         DragGesture(minimumDistance: 4)
             .updating($foldSwipeDragging) { _, dragging, _ in dragging = true }
-            .onChanged { v in
-                guard foldH != nil, !reduceMotion, !foldSwipeBusy else { return }
+            .onChanged { v in foldDragChanged(DragSnap(v)) }
+            .exclusively(before: SpatialTapGesture())
+            .onEnded { result in
+                guard foldH != nil else { return }
+                switch result {
+                case .first(let drag):
+                    if lyricScrub {
+                        lyricScrub = false
+                        foldSwipeAxis = nil
+                        if let i = scrubIdx, player.lines.indices.contains(i) { player.seek(player.lines[i].start) }
+                        scrubIdx = nil
+                    } else if flowSwipeSongs { endFlowSwipe(DragSnap(drag)) } else { endFoldSwipe(DragSnap(drag)) }
+                case .second(let tap):
+                    // 封面流：浏览态点中间那张 = 直接播放它，点空白处 = 回播放态
+                    if foldCover == .flow, let f = foldH {
+                        let onCenter = FoldFlowLayout.centerRect(FoldFlowLayout.geometry(width: size.width, foldH: f)).contains(tap.location)
+                        // 直板机听歌模式：点中间那张——正在放的就暂停 / 继续（黑胶收回一半 / 伸出），别的就换过去播
+                        if mirrorStage, onCenter { vinylPlay(toggle: true); return }
+                        switch FoldFlowModeRules.tap(phase: flowMode.phase, onCenter: onCenter) {
+                        case .flip: turnFlow(); flowMode.touch(); return
+                        case .play: playFlowCenter(); return
+                        case .exitBrowse: flowMode.exitBrowse(); return
+                        case .toggleHalo: break
+                        }
+                    }
+                    // 点空白不再切字体背景（只在 设置 › 歌词 里开关）
+                }
+            }
+    }
+
+    private func foldDragChanged(_ v: DragSnap) {
+                guard foldH != nil, !foldSwipeBusy else { return }
                 let dx = v.translation.width, dy = v.translation.height
                 // 方向在走出 10pt 时锁定：横向才跟手，竖向这一把都不理
                 if foldSwipeAxis == nil {
                     guard max(abs(dx), abs(dy)) >= 10 else { return }
                     foldSwipeAxis = abs(dx) > abs(dy)
-                    // 封面流：在封面上拖 = 浏览 / 往下按着播放；在底下信息条上拖 = 照旧换样式
-                    flowSwipeSongs = foldCover == .flow && v.startLocation.y < flowAreaBottom
-                    if flowSwipeSongs {
-                        let intent = flowIntentFor(v)
-                        flowIntent = intent
-                        if intent == .enterBrowse { flowMode.enterBrowse(player: player) }
-                        if intent == .browse || intent == .enterBrowse, Int(flowTurns) % 2 == 1 { turnFlow() }
+                    lyricScrub = false
+                    if foldSwipeAxis == false, startsInLyricArea(v.startLocation) {
+                        // 听歌模式：在歌词那一带上下滑 = 擦洗歌词，松手跳到选中的那句
+                        lyricScrub = true
+                        scrubBase = currentLineIndex()
+                        scrubIdx = scrubBase
+                        flowSwipeSongs = false
+                        flowIntent = nil
+                    } else {
+                        // 封面流：在封面上拖 = 浏览 / 往下按着播放；在底下信息条上拖 = 照旧换样式
+                        flowSwipeSongs = foldCover == .flow && v.startLocation.y < flowAreaBottom
+                        if flowSwipeSongs {
+                            let intent = flowIntentFor(v)
+                            flowIntent = intent
+                            if intent == .enterBrowse { flowMode.enterBrowse(player: player) }
+                            if intent == .browse || intent == .enterBrowse, Int(flowTurns) % 2 == 1 { turnFlow() }
+                        }
                     }
                 }
+                if lyricScrub {
+                    let n = player.lines.count
+                    guard n > 0 else { return }
+                    let want = min(n - 1, max(0, scrubBase - Int((dy / Self.scrubLineH).rounded())))
+                    if want != scrubIdx { scrubIdx = want; UISelectionFeedbackGenerator().selectionChanged() }
+                    return
+                }
+                // 减弱动态效果：不跟手，方向和意图照常锁定，松手时再按距离挪光标
+                guard !reduceMotion else { return }
                 if flowSwipeSongs {
                     switch flowIntent {
                     case .enterBrowse?, .browse?:
@@ -573,29 +648,44 @@ struct LyricLid: View {
                 guard foldSwipeAxis == true, FoldCoverStyle.allCases.count > 1 else { return }
                 if dx != 0 { foldSwipeSide = dx < 0 ? 1 : -1 }
                 foldSwipeX = dx
-            }
-            .exclusively(before: SpatialTapGesture())
-            .onEnded { result in
-                guard foldH != nil else { return }
-                switch result {
-                case .first(let drag):
-                    if flowSwipeSongs { endFlowSwipe(drag) } else { endFoldSwipe(drag) }
-                case .second(let tap):
-                    // 封面流：浏览态点中间那张 = 直接播放它，点空白处 = 回播放态
-                    if foldCover == .flow, let f = foldH {
-                        let onCenter = FoldFlowLayout.centerRect(FoldFlowLayout.geometry(width: size.width, foldH: f)).contains(tap.location)
-                        // 直板机听歌模式：点中间那张——正在放的就暂停 / 继续（黑胶收回一半 / 伸出），别的就换过去播
-                        if mirrorStage, onCenter { vinylPlay(toggle: true); return }
-                        switch FoldFlowModeRules.tap(phase: flowMode.phase, onCenter: onCenter) {
-                        case .flip: turnFlow(); flowMode.touch(); return
-                        case .play: playFlowCenter(); return
-                        case .exitBrowse: flowMode.exitBrowse(); return
-                        case .toggleHalo: break
-                        }
-                    }
-                    // 点空白不再切字体背景（只在 设置 › 歌词 里开关）
-                }
-            }
+            
+    }
+
+    #if targetEnvironment(macCatalyst)
+    /// 触控板 / 滚轮 = 手指拖动：转成 DragSnap 喂给同一套逻辑，所以跟手、收拢书脊、松手吸附动画和手机完全一样。
+    /// 起手点取鼠标所在位置（封面区 / 歌词区），松手时把累计位移当作拖动结束，惯性落点按速度外推。
+    private func macScrollChanged(_ t: CGSize) {
+        guard foldH != nil, !reduceMotion, !foldSwipeBusy else { return }
+        // 触控板「向右划」= 内容跟手向右，和手指拖动同向；滚轮的符号由系统自然滚动设置决定
+        let snap = DragSnap(translation: t, start: macPointer, predicted: CGSize(width: t.width * 1.6, height: t.height * 1.6))
+        macLastSnap = snap
+        foldDragChanged(snap)
+    }
+
+    private func macScrollEnded(_ t: CGSize) {
+        guard let snap0 = macLastSnap else { return }
+        macLastSnap = nil
+        let snap = DragSnap(translation: t, start: snap0.startLocation, predicted: CGSize(width: t.width * 1.6, height: t.height * 1.6))
+        if lyricScrub {
+            lyricScrub = false; foldSwipeAxis = nil
+            if let i = scrubIdx, player.lines.indices.contains(i) { player.seek(player.lines[i].start) }
+            scrubIdx = nil
+        } else if flowSwipeSongs { endFlowSwipe(snap) } else { endFoldSwipe(snap) }
+    }
+    #endif
+
+    /// 听歌模式里歌词那一带（起手点在这块里的上下滑 = 擦洗歌词）
+    private func startsInLyricArea(_ p: CGPoint) -> Bool {
+        guard FoldFlowLayout.stage, flowStage, !flowMode.browsing, let f = foldH, !player.lines.isEmpty else { return false }
+        let r = FoldFlowLayout.lyricSlot(width: size.width, foldH: f)
+        // 歌词那一块上下各宽放一点；横屏（land）歌词在中间一列
+        return r.insetBy(dx: -12, dy: -40).contains(p)
+    }
+
+    /// 正在唱的那句的序号（没开始唱 = 0）
+    private func currentLineIndex() -> Int {
+        let t = player.currentTime
+        return player.lines.lastIndex(where: { $0.start <= t }) ?? 0
     }
 
     /// 封面流占的那块（底下是「正在播放」信息条，那里左右滑换样式）
@@ -615,7 +705,7 @@ struct LyricLid: View {
         return s
     }
 
-    private func flowIntentFor(_ v: DragGesture.Value) -> FoldFlowModeRules.DragIntent {
+    private func flowIntentFor(_ v: DragSnap) -> FoldFlowModeRules.DragIntent {
         let dx = v.translation.width, dy = v.translation.height
         let onCenter = foldH.map {
             FoldFlowLayout.centerRect(FoldFlowLayout.geometry(width: size.width, foldH: $0)).insetBy(dx: -12, dy: -12)
@@ -652,7 +742,7 @@ struct LyricLid: View {
 
     /// 封面流松手：横着拖 = 挪浏览光标（过 1/3 张或甩得够快就挪一张，不切歌）；
     /// 在中间那张上往下拖够远 / 甩得够快 = 专辑掉进水里，播放这首，回播放态
-    private func endFlowSwipe(_ drag: DragGesture.Value) {
+    private func endFlowSwipe(_ drag: DragSnap) {
         let dx = drag.translation.width, dy = drag.translation.height
         let intent = flowIntent ?? flowIntentFor(drag)
         flowIntent = nil
@@ -867,7 +957,7 @@ struct LyricLid: View {
         return styles[(index + step + styles.count) % styles.count]
     }
 
-    private func endFoldSwipe(_ drag: DragGesture.Value) {
+    private func endFoldSwipe(_ drag: DragSnap) {
         let dx = drag.translation.width, dy = drag.translation.height
         let horizontal = foldSwipeAxis ?? (abs(dx) > abs(dy))
         foldSwipeAxis = nil

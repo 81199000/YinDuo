@@ -1,4 +1,5 @@
 import CodaCore
+import Security
 import SwiftUI
 
 // 音多核心给界面的槽位（同名 enum 由各 target 的核心目录各自提供一份，编译期按 target 选）。
@@ -13,6 +14,44 @@ typealias CorePushNav = AggExploreNav
 enum CoreSlots {
     /// App.init 里调用：调试直达开关（YD_AGG=…）。
     static func bootstrap() { AggDebug.bootstrap() }
+    /// 仅调试：YD_AUTOPLAY=1 启动后放「最近播放」第一首，状态逐秒写到 /tmp/yd-autoplay.log（Mac 上不用点鼠标就能验证出声）
+    static func debugAutoplay(_ player: SongPlayer) {
+        guard ProcessInfo.processInfo.environment["YD_AUTOPLAY"] == "1" else { return }
+        Task { @MainActor in
+            func log(_ s: String) {
+                let line = "\(Date()) \(s)\n"
+                if let h = FileHandle(forWritingAtPath: "/tmp/yd-autoplay.log") { h.seekToEndOfFile(); h.write(Data(line.utf8)); try? h.close() }
+                else { try? line.write(toFile: "/tmp/yd-autoplay.log", atomically: true, encoding: .utf8) }
+            }
+            try? FileManager.default.removeItem(atPath: "/tmp/yd-autoplay.log")
+            for dp in [true, false] {
+                var q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecMatchLimit as String: kSecMatchLimitAll, kSecReturnAttributes as String: true]
+                if dp { q[kSecUseDataProtectionKeychain as String] = true }
+                var r: CFTypeRef?
+                let st = SecItemCopyMatching(q as CFDictionary, &r)
+                let items = (r as? [[String: Any]]) ?? []
+                log("钥匙串 dp=\(dp) status=\(st) 共\(items.count)条：" + items.map { "\($0[kSecAttrService as String] ?? "")/\($0[kSecAttrAccount as String] ?? "")" }.joined(separator: " | "))
+            }
+            await YDAggMine.shared.refresh(force: true)
+            var songs = YDAggMine.shared.recent
+            log("最近播放 \(songs.count) 首；分区 \(YDAggMine.shared.sections.map { "\($0.platform):\($0.error ?? "ok"):\($0.likedCount)" })")
+            if songs.isEmpty {
+                let lists = YDAggMine.shared.sections.flatMap { [$0.liked].compactMap { $0 } + $0.created + $0.collected }
+                for l in lists {
+                    do { songs = try await YDAggMine.shared.songs(l); log("取歌单「\(l.name)」\(songs.count) 首") }
+                    catch { log("取歌单「\(l.name)」失败：\(error)") }
+                    if !songs.isEmpty { break }
+                }
+            }
+            guard !songs.isEmpty else { return }
+            player.playList(songs, start: 0, name: "调试")
+            for i in 0..<25 {
+                try? await Task.sleep(for: .seconds(1))
+                log("idx=\(player.index)/\(player.queue.count) t=\(i + 1) playing=\(player.isPlaying) time=\(String(format: "%.1f", player.currentTime)) dur=\(String(format: "%.0f", player.duration)) loading=\(player.loadingText ?? "-") err=\(player.errorText ?? "-") title=\(player.title)")
+            }
+        }
+    }
+    final class AppDelegate: NSObject, UIApplicationDelegate {}
 
     /// 启动时就要推进一页（调试直达）。
     static var pushedOnLaunch: Bool { !AggExploreNav.shared.stack.isEmpty }
@@ -23,6 +62,9 @@ enum CoreSlots {
     static var capabilities: CoreCapabilities { YinDuoCore.caps }
     /// 关于页「支持平台」。
     static let supportedPlatforms = "汽水 · 网易云 · QQ · 酷狗 · 波点"
+    static func diag(_ s: String) {}
+    static let showPersonalLinks = true
+    static let aboutDisclaimer = "音多只调用各平台官方网页接口，播放的都是平台给的普通文件，不破解任何加密格式。歌曲版权归各平台及权利人所有。"
 
     /// 反馈日志脱敏用：各平台账号昵称。
     static func accountNicknames() -> [String] { YDAggCore.allPlatforms.compactMap { YDAggCore.shared.nickname($0) } }

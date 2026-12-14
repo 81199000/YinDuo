@@ -33,6 +33,8 @@ struct NowSong {
     var stream: AudioStreamHandle? = nil
     /// 歌词还在取：先放歌，取到再补上（不让歌词拖慢起播）
     var lyricLater: Task<PlatformLyricText, Never>? = nil
+    /// 封面还在落本地：先放歌，取到再补上（Apple Music 用：封面纯属界面，不堵出声）
+    var coverLater: Task<URL?, Never>? = nil
     /// 外部播放（官方核心的 Apple Music）：音频由系统播放器渲染，`audio` 只是占位，真正的歌曲 id 在这里。
     var externalID: String? = nil
     var externalDuration: TimeInterval = 0

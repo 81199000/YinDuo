@@ -55,6 +55,9 @@ final class AggExploreNav: ObservableObject {
         withAnimation(Self.animation) { stack.append(route) }
     }
 
+    /// 音多版没有「音乐库二级页」，恒为 nil；池音版（LibraryNav）里是当前进到的分区。
+    var section: Int? { get { nil } set {} }
+
     /// MusicDock 右滑跟手时每帧调用。
     func swiping() { lastSwipe = Date() }
     private var lastSwipe: Date?

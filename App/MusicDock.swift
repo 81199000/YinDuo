@@ -81,28 +81,46 @@ struct MusicDock: View {
     private let collapsedH: CGFloat = 82
     private let albumCardH: CGFloat = 196
     /// 四周等距内缩 = 屏幕圆角 − 胶囊半径：胶囊两端的半圆正好跟屏幕圆角同心。
-    private var inset: CGFloat { max(6, screenRadius - collapsedH / 2) }
+    private var inset: CGFloat {
+        #if targetEnvironment(macCatalyst)
+        return 14      // Mac：窗口是方角，没有屏幕圆角要同心；也没有「上滑退出」横条，胶囊贴近底边
+        #else
+        return max(6, screenRadius - collapsedH / 2)
+        #endif
+    }
     /// 超宽屏（iPad 屏幕圆角小）两件都用两端整半圆的原胶囊，不跟屏幕圆角变方。
-    private var cornerR: CGFloat { wide ? collapsedH / 2 : screenRadius - inset }
+    private var cornerR: CGFloat {
+        #if targetEnvironment(macCatalyst)
+        return collapsedH / 2     // Mac 永远整半圆胶囊（小窗口不再变方）
+        #else
+        return wide ? collapsedH / 2 : screenRadius - inset
+        #endif
+    }
     /// 直板机：胶囊整体往上挪，离开底部横条（主屏幕指示条）那一带，滚轮左右滑不再误触回桌面
     /// 直板机竖屏胶囊上移一截；横屏回到原位
     /// iPad 横竖屏都抬：屏幕大、底部横条一直在，胶囊贴底老碰到退出横条
     private var liftUp: CGFloat {
+        #if targetEnvironment(macCatalyst)
+        return 0
+        #else
         if UIDevice.current.userInterfaceIdiom == .pad { return 22 }
         return DeviceForm.candybar && size.height > size.width ? 18 : 0
+        #endif
     }
     /// 摆法：外屏（窄，一列）/ 内屏（竖屏、横屏同一套：底部上拉，内容两列）。
     private var pose: PanelPose { PanelPose(size: size, area: area) }
     private var expandedH: CGFloat {
         // 直板机竖屏：面板固定展开到 2/3 屏，上面留给封面 / 歌词
         if DeviceForm.candybar && size.height > size.width { return min(area.height - 40, size.height * 2 / 3) }
-        return min(area.height - 40, max(440, size.height * 0.68))
+        return min(area.height - 40, max(440, size.height * 0.68), size.height - LidGeometry.systemTop - 8)
     }
     /// 撑高那一档：展开后在列表上滑一下就到这。外屏窄，几乎撑满整屏（只让出状态栏）；
     /// 内屏 0.85 屏，不盖住上面的 CD 架。
     private var liftedH: CGFloat {
         switch pose {
-        case .outer: min(area.height - 10, max(expandedH + 40, size.height - 58))
+        // 外屏：最高只到摄像头下面。系统报的顶部安全区在 Duo 外屏上只有 24，不含摄像头，
+        // 所以按实测定：面板顶离屏顶至少 ~74pt（屏高 678 → 留 92 含底部边距）
+        case .outer: min(area.height - 10, max(expandedH + 40, size.height - max(92, LidGeometry.systemTop + 68)))
         case .inner: min(area.height - 10, max(expandedH + 40, size.height * 0.85))
         }
     }
@@ -166,7 +184,12 @@ struct MusicDock: View {
                            onInfo: { if open { collapse() } },   // 点胶囊不再展开，只在展开时收回
                            onQuality: { showFX = true },
                            onRollerLong: { if let s = player.current { songMenu.present(s, fromDock: true) } },
-                           stretch: bodyStretch)
+                           stretch: bodyStretch,
+                           onScrollStretch: { t in drag = min(0, t.height) },
+                           onScrollStretchEnd: { t in
+                               if t.height < -24 { set(panel: true) }   // Mac 滚一小下就展开（手机要手指走 60pt）
+                               else { withAnimation(.spring(response: 0.4, dampingFraction: 0.86)) { drag = 0 } }
+                           })
             }
             // 专辑卡自己为封面和上沿留等距内边距；额外的 16pt 只给全展开面板。
             .padding(.top, expanded ? 16 : 0)
@@ -182,6 +205,11 @@ struct MusicDock: View {
             // 超宽屏收起时：拉手是整条上沿那一溜（大半截在胶囊外面），挂在裁剪之后才点得到；
             // 只盖到胶囊里 8pt（= 封面上沿），点黑胶 / 播放不会点成拉手
             .overlay(alignment: .top) { if !expanded { wideGrip } }
+            // 拖进度时的时间气泡：浮在胶囊上沿上方，手指不会挡住
+            .onAppear { if let f = ScrubBubble.fake { ScrubBubble.shared.show(fraction: CGFloat(f), time: f * 40, total: 40) } }
+            .overlay(alignment: .topLeading) {
+                ScrubBubbleView().frame(maxWidth: .infinity).offset(y: -42)
+            }
             .gripZone("dock")
             .padding(.bottom, inset + liftUp)
             .overlay(alignment: .topTrailing) { sleepMoon }
@@ -208,6 +236,8 @@ struct MusicDock: View {
         }
         .coordinateSpace(name: OpsTourOverlay.space)
         .onAppear { GripReveal.shared.install() }
+        // 诊断：外屏展开高度/顶部安全区（核对「不盖摄像头」用）
+        .onChange(of: expanded) { _, e in if e { logExpanded() } }
         .onChange(of: relogin.openToken) { _, _ in
             UserDefaults.standard.set(PanelTab.mine.rawValue, forKey: "panelTab")
             set(panel: true)
@@ -425,8 +455,8 @@ struct MusicDock: View {
     /// 整行下拉 / 列表到顶再拉 / 外观页右滑返回，全部走一个 UIKit 拖动识别器（见 PanelGestures.swift）。
     private var gestureProbe: some View {
         PanelGestureProbe(
-            // 设置页不开右滑返回：里面一堆滑块，横拉总误触返回（左上角有返回键）
-            enabled: expanded && !queueEditing, backEnabled: commentsPage || songMenu.queueOpen || (!paletteOpen && !explore.stack.isEmpty), topExtra: 16,
+            // 设置页也开右滑返回：手指落在滑块（UISlider）上时识别器自己放弃，见 PanelGestures.touchesSlider
+            enabled: expanded && !queueEditing, backEnabled: commentsPage || songMenu.queueOpen || paletteOpen || !explore.stack.isEmpty || explore.section != nil, topExtra: 16,
             onPull: { drag = PanelGestureRules.follow($0) },
             onPullEnd: { projected in
                 if restH - projected > (collapsedH + expandedH) / 2 { set(panel: true) } else { collapse() }
@@ -438,6 +468,11 @@ struct MusicDock: View {
                 if songMenu.queueOpen { pushQueue(!goBack); return }
                 if paletteOpen { pushPalette(!goBack); return }
                 explore.swiping()
+                // 先退详情页栈；栈空了、停在音乐库二级列表（歌单/歌手/专辑…）就退回音乐库第一屏
+                if goBack && explore.stack.isEmpty, explore.section != nil {
+                    withAnimation(.snappy) { explore.section = nil; backDrag = 0 }
+                    return
+                }
                 withAnimation(CorePushNav.animation) {
                     if goBack { explore.popLast() }
                     backDrag = 0
@@ -445,6 +480,10 @@ struct MusicDock: View {
             },
             onScroll: { liftForScroll() })
         .allowsHitTesting(false)
+    }
+
+    private func logExpanded() {
+        CoreSlots.diag("面板展开 size=\(Int(size.width))x\(Int(size.height)) area=\(Int(area.minY))+\(Int(area.height)) systemTop=\(Int(LidGeometry.systemTop)) expandedH=\(Int(expandedH)) liftedH=\(Int(liftedH)) pose=\(pose)")
     }
 
     private func pushQueue(_ open: Bool) {
@@ -615,6 +654,9 @@ struct NowCapsule: View {
     /// 长按滚筒：弹当前这首的液态玻璃菜单。
     var onRollerLong: () -> Void = {}
     var stretch: AnyGesture<Void>?
+    /// Mac：触控板 / 滚轮在滚轮以外的地方上滑 = 展开菜单（跟手拉高，松手判定）
+    var onScrollStretch: (CGSize) -> Void = { _ in }
+    var onScrollStretchEnd: (CGSize) -> Void = { _ in }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pageOffset: CGFloat = 0
     @State private var settling = false
@@ -636,6 +678,10 @@ struct NowCapsule: View {
             .frame(height: height)
             .clipped()
             .simultaneousGesture(stretch ?? AnyGesture(TapGesture().map { _ in () }))
+            #if targetEnvironment(macCatalyst)
+            .macScroll(change: { t in if t.height < 0 { onScrollStretch(t) } },
+                       end: { t in onScrollStretchEnd(t) })
+            #endif
             SwipePlayButton(player: player, size: height - pad * 2,
                             width: CapsulePaging.rollerWidth(dockWidth: dockWidth, controlHeight: height - pad * 2, coverWidth: height - pad * 2),
                             pageHeight: height,
@@ -756,6 +802,16 @@ struct NowCapsule: View {
     }
 
     /// 进度条下面：已播 / 总长（取源中 / 出错时显示状态）。
+    /// 进度条下面那行的歌单名：去掉「 · 手表」这类后缀；「上次听的」「待播清单」这类系统名不显示，回退专辑名
+    private var listLabel: String? {
+        var n = player.sourceName.replacingOccurrences(of: " · 手表", with: "").trimmingCharacters(in: .whitespaces)
+        if n.hasPrefix("音多·") { n.removeFirst(3) }
+        let system: Set<String> = ["", "上次听的", "待播清单", "搜索", "单曲"]
+        if !system.contains(n) { return n }
+        let album = player.current?.album ?? ""
+        return album.isEmpty ? nil : album
+    }
+
     @ViewBuilder private var subtitle: some View {
         if let status = player.loadingText ?? player.errorText ?? player.noticeText {
             Text(status)
@@ -768,6 +824,10 @@ struct NowCapsule: View {
                 qualityChip
                 sourceChip
                 CoreSlots.listeningModeChip(player: player)
+                // 当前在放哪个歌单（没在歌单里放时回退专辑名）：角标后面接着显示，放不下就被裁
+                if let name = listLabel {
+                    Text(name).font(.system(size: 11)).foregroundStyle(.white.opacity(0.55)).lineLimit(1)
+                }
             }
             // minWidth 0：里面的角标再宽也只报胶囊给的宽度，不往外撑（不写 min 时会报子视图实际宽度）
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
@@ -778,7 +838,7 @@ struct NowCapsule: View {
     /// 音质 / 音效角标：显示实际档位（+ 当前音效名）；点开是「音质 / 音效」面板。
     @AppStorage("qishuiGear") private var gear = ""
     @ViewBuilder private var qualityChip: some View {
-        if !player.qualityLabel.isEmpty {
+        if !player.qualityLabel.isEmpty, player.qualityLabel != "Apple Music" {
             let picked = player.gears.first { $0.key == gear }
             let fxName = player.activeEffect == nil ? nil : player.effectCatalog?.preset(player.effectKey)?.title
             let text = (picked?.title ?? player.qualityLabel) + (fxName.map { " · \($0)" } ?? "")
@@ -799,7 +859,7 @@ struct NowCapsule: View {
 
     /// 音质右边：这首现在从哪家放（换源后跟着变；本地 / 缓存也照实显示）
     @ViewBuilder private var sourceChip: some View {
-        if let song = player.current, !player.qualityLabel.isEmpty {
+        if let song = player.current, !player.qualityLabel.isEmpty, player.qualityLabel != "Apple Music" {
             let p = player.borrowKey ?? CoreSlots.playingPlatform(of: song)
             let short = { (x: String) in CoreSlots.platformName(x).replacingOccurrences(of: "音乐", with: "") }
             // 本地 / 缓存：再带上这首原本是哪家的
@@ -891,6 +951,19 @@ struct SwipePlayButton: View {
         .onChange(of: pressed) { _, down in
             if !down { holdTask?.cancel(); holdTask = nil; holdMoved = false; longFired = false; recenter(); onCancel() }
         }
+        #if targetEnvironment(macCatalyst)
+        // Mac：触控板两指在滚轮上下滑 = 手机上手指在滚轮上滑（上滑下一首、下滑上一首）
+        .macScroll(change: { t in
+            angle = reduceMotion ? 0 : CapsulePaging.rollerAngle(t)
+            onDrag(t)
+            let step = CapsulePaging.direction(t, projectedY: t.height, page: pageHeight)
+            let a = player.queue.indices.contains(player.index + step) ? step : 0
+            if a != armed { armed = a }
+        }, end: { t in
+            onPage(CapsulePaging.direction(t, projectedY: t.height, page: pageHeight))
+            recenter()
+        })
+        #endif
         .accessibilityElement()
         .accessibilityLabel(player.isPlaying ? "暂停" : "播放")
         .accessibilityHint("向上滚下一首，向下滚上一首")

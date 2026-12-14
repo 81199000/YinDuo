@@ -11,7 +11,7 @@ options:
 # 两个 App target 共用的版本号（只在这里改一处）
 settingGroups:
   appVersion:
-    MARKETING_VERSION: "2.1"
+    MARKETING_VERSION: "2.2"
     CURRENT_PROJECT_VERSION: "1"   # 占位；YinDuo 的真实 build 号由 set-build-number.sh 按主干提交数写入，别手改
 packages:
   PondKit:
@@ -26,6 +26,7 @@ targets:
     dependencies:
       - target: YinDuoLive
         embed: true
+        platformFilter: iOS   # Mac Catalyst 没有灵动岛，不嵌这个扩展
       - package: PondKit
       - package: Coda
         product: CodaCore
@@ -33,8 +34,12 @@ targets:
       groups: [appVersion]
       base:
         PRODUCT_BUNDLE_IDENTIFIER: me.rrmm.yinduo
+        CODE_SIGN_ENTITLEMENTS: App/YinDuo.entitlements   # Mac 上的钥匙串必须有 keychain-access-groups，否则存凭证报 -34018
+        SUPPORTS_MACCATALYST: YES
+        DERIVE_MACCATALYST_PRODUCT_BUNDLE_IDENTIFIER: NO
         ENABLE_USER_SCRIPT_SANDBOXING: NO
         TARGETED_DEVICE_FAMILY: "1,2"
+        "TARGETED_DEVICE_FAMILY[sdk=macosx*]": "6"   # 为 Mac 优化：1:1 渲染；默认「缩放到 iPad」是 77% 非整数缩放，全屏字发糊
         DEVELOPMENT_TEAM: ""   # 真机签名时命令行传 DEVELOPMENT_TEAM=<你的 Team ID>
         CODE_SIGN_STYLE: Automatic
         SWIFT_VERSION: "5.0"
@@ -45,6 +50,7 @@ targets:
         INFOPLIST_KEY_UIStatusBarHidden: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
         INFOPLIST_KEY_UIRequiresFullScreen: YES
+        "INFOPLIST_KEY_UIRequiresFullScreen[sdk=macosx*]": NO   # Mac 上全屏锁定会让窗口无法拉伸
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
         INFOPLIST_KEY_UIFileSharingEnabled: YES
         INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: YES

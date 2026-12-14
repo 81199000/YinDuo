@@ -429,7 +429,12 @@ struct CDShelfGeometry: Equatable {
     init(size: CGSize, stage: Bool = false) {
         if stage {
             // 听歌模式整屏：专辑放大、往上提，下面留给歌名歌手 + 歌词
+            #if targetEnvironment(macCatalyst)
+            // Mac：窗口大，专辑缩小一圈（封顶 300），把位置让给歌词
+            side = max(60, min(size.width * 0.30, size.height * 0.30, 300))
+            #else
             side = max(60, min(size.width * 0.46, size.height * 0.40)) * (FoldFlowLayout.mirror ? 1.2 : 1)
+            #endif
             if FoldFlowLayout.mirror {
                 // 镜像：专辑贴下面靠近底栏，歌名歌手挂在专辑下面
                 center = CGPoint(x: size.width / 2, y: size.height + 10 - FoldFlowLayout.stageCaptionH - side * 0.75)
@@ -1024,7 +1029,7 @@ private struct FoldSpineView: View {
         .clipped()
         .task(id: url) {
             guard let url, FoldFlowImageCache.cached(url) == nil else { return }
-            if let got = await FoldFlowImageCache.load(url), !Task.isCancelled { image = got }
+            if let got = await FoldFlowImageCache.loadRetrying(url), !Task.isCancelled { image = got }
         }
     }
 }
@@ -1225,7 +1230,7 @@ private struct FoldFlowArtwork: View {
         }
         .task(id: url) {
             guard let url, FoldFlowImageCache.cached(url) == nil else { return }
-            if let img = await FoldFlowImageCache.load(url), !Task.isCancelled { image = img }
+            if let img = await FoldFlowImageCache.loadRetrying(url), !Task.isCancelled { image = img }
         }
     }
 
@@ -1245,6 +1250,16 @@ enum FoldFlowImageCache {
     static func cached(_ url: URL) -> UIImage? {
         if url.isFileURL { return FoldCoverImageCache.image(url) }
         return cache.object(forKey: url as NSURL)
+    }
+
+    /// 下载失败自动重试（冷启动网络没起来 / 弱网时第一次常失败）：封面不用等用户滑动才再试
+    static func loadRetrying(_ url: URL) async -> UIImage? {
+        for k in 0..<5 {
+            if let i = await load(url) { return i }
+            if Task.isCancelled { return nil }
+            try? await Task.sleep(for: .seconds(0.8 + Double(k) * 1.6))
+        }
+        return nil
     }
 
     static func load(_ url: URL) async -> UIImage? {
