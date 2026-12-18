@@ -415,6 +415,8 @@ struct MusicDock: View {
                             .padding(.horizontal, 16).padding(.bottom, 12)
                     }
                     .scrollIndicators(.hidden)
+                } else if settingsNav.category == .storage {
+                    StorageSettingsPage()
                 } else if settingsNav.category == .notices {
                     SettingsNoticesPage()
                 } else if settingsNav.category == .about {

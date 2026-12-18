@@ -5,13 +5,14 @@ import UIKit
 
 /// 设置分类。nil（见 SettingsNav.category）= 整张表单全显示（sheet 版 PondPicker）。
 enum SettingsCategory: String, CaseIterable, Identifiable {
-    case play, downloads, pond, lyrics, notices, about
+    case play, downloads, storage, pond, lyrics, notices, about
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .play: "播放"
         case .downloads: "下载管理"
+        case .storage: "储存空间"
         case .pond: "鱼池"
         case .lyrics: "歌词"
         case .notices: "通知"
@@ -23,6 +24,7 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
         switch self {
         case .play: "play.fill"
         case .downloads: "arrow.down.to.line"
+        case .storage: "internaldrive.fill"
         case .pond: "drop.fill"
         case .lyrics: "quote.bubble.fill"
         case .notices: "bell.fill"
@@ -34,6 +36,7 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
         switch self {
         case .play: Color(red: 0.98, green: 0.36, blue: 0.42)
         case .downloads: Color(red: 0.22, green: 0.62, blue: 1.0)
+        case .storage: Color(red: 0.55, green: 0.58, blue: 0.64)
         case .pond: Color(red: 0.12, green: 0.74, blue: 0.86)
         case .lyrics: Color(red: 0.62, green: 0.42, blue: 1.0)
         case .notices: Color(red: 1.0, green: 0.58, blue: 0.16)
@@ -43,7 +46,7 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
 
     var detail: String {
         switch self {
-        case .play, .pond, .lyrics, .downloads, .notices, .about: ""
+        case .play, .pond, .lyrics, .downloads, .storage, .notices, .about: ""
         }
     }
 }
@@ -58,7 +61,7 @@ final class SettingsNav: ObservableObject {
 
     enum FeedbackRoute: String, Identifiable { case new, mine; var id: String { rawValue } }
 
-    /// 调试直达：`YD_SETTINGS=play|downloads|pond|lyrics|notices|about`、`YD_AGG=downloads` 启动即推进该分类；
+    /// 调试直达：`YD_SETTINGS=play|downloads|storage|pond|lyrics|notices|about`、`YD_AGG=downloads` 启动即推进该分类；
     /// 旧开关 POND_SFX_PAGE=1 → 鱼池，YD_QUEUE=1 / YD_PALETTE=1 / POND_PICKER=1 → 播放。
     static let launchCategory: SettingsCategory? = {
         let env = ProcessInfo.processInfo.environment

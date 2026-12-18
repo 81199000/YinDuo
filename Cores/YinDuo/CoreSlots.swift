@@ -14,6 +14,8 @@ typealias CorePushNav = AggExploreNav
 enum CoreSlots {
     /// App.init 里调用：调试直达开关（YD_AGG=…）。
     static func bootstrap() { AggDebug.bootstrap() }
+    /// 储存空间「清理缓存」/ 超上限：核心自己记账的缓存（秒开缓存 + 开头缓存）连账一起清
+    @MainActor static func clearCoreCaches() { WarmCache.shared.clearAll(); StreamHead.clear() }
     /// 仅调试：YD_AUTOPLAY=1 启动后放「最近播放」第一首，状态逐秒写到 /tmp/yd-autoplay.log（Mac 上不用点鼠标就能验证出声）
     static func debugAutoplay(_ player: SongPlayer) {
         guard ProcessInfo.processInfo.environment["YD_AUTOPLAY"] == "1" else { return }

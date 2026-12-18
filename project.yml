@@ -11,7 +11,7 @@ options:
 # 两个 App target 共用的版本号（只在这里改一处）
 settingGroups:
   appVersion:
-    MARKETING_VERSION: "2.2"
+    MARKETING_VERSION: "2.3"
     CURRENT_PROJECT_VERSION: "1"   # 占位；YinDuo 的真实 build 号由 set-build-number.sh 按主干提交数写入，别手改
 packages:
   PondKit:

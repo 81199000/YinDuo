@@ -230,8 +230,8 @@ private struct SongMenuCard: View {
     private var mainPage: some View {
         VStack(spacing: 0) {
             if fromDock {
-                // 底栏滚筒长按：看接下来放什么（点一首直接跳过去）
-                item("接下来播放", icon: "list.bullet", note: upNextNote, chevron: true, id: "songMenuUpNext") { page = .upNext }
+                // 底栏滚筒长按：顶上一排切播放方式（单曲循环 / 随机 / 顺序）
+                playModeBar
             } else {
                 item("下一首播放", icon: "text.line.first.and.arrowtriangle.forward",
                      note: isCurrent ? "正在放的就是这首；在列表里长按别的歌用这项" : nil, id: "songMenuNext") {
@@ -240,8 +240,10 @@ private struct SongMenuCard: View {
                 }
                 .disabled(isCurrent)
             }
-            item("下载", icon: "arrow.down.circle", note: downloadNote, chevron: true, id: "songMenuDownload") {
-                picked = []; page = .download
+            if !fromDock {
+                item("下载", icon: "arrow.down.circle", note: downloadNote, chevron: true, id: "songMenuDownload") {
+                    picked = []; page = .download
+                }
             }
             item("加入歌单", icon: "text.badge.plus", note: addNote, chevron: true, id: "songMenuAdd") { page = .playlists }
                 .disabled(menu.platforms.isEmpty)
@@ -261,6 +263,37 @@ private struct SongMenuCard: View {
                 .disabled(song.album.isEmpty && busy == nil)
         }
         .padding(.vertical, 6)
+    }
+
+    /// 三段式播放方式：选中那段亮底，图标在上字在下，跟菜单行同宽同色系
+    private var playModeBar: some View {
+        HStack(spacing: 8) {
+            ForEach(PlayMode.allCases, id: \.self) { m in
+                let on = player.playMode == m
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    withAnimation(.snappy(duration: 0.22)) { player.setPlayMode(m) }
+                } label: {
+                    VStack(spacing: 5) {
+                        Image(systemName: m.icon).font(.system(size: 17, weight: .semibold))
+                        Text(m.title).font(.system(size: 11.5, weight: on ? .semibold : .regular))
+                    }
+                    .foregroundStyle(.white.opacity(on ? 1 : 0.55))
+                    .frame(maxWidth: .infinity).frame(height: 58)
+                    .background {
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(.white.opacity(on ? 0.16 : 0.05))
+                            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .strokeBorder(.white.opacity(on ? 0.28 : 0.08), lineWidth: 0.8))
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("playMode_\(m.rawValue)")
+                .accessibilityAddTraits(on ? .isSelected : [])
+            }
+        }
+        .padding(.horizontal, 14).padding(.top, 6).padding(.bottom, 8)
     }
 
     private var addNote: String? {

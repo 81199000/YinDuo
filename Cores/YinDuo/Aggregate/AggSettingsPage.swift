@@ -21,6 +21,8 @@ struct AggSettingsPage: View {
         return n > 0 ? "下载中 \(n) 首" : downloads.downloadedCount > 0 ? "\(downloads.downloadedCount) 首 · \(YDDownload.sizeText(downloads.totalBytes))" : "没有下载"
     }
 
+    @State private var cacheText: String?
+
     private var loggedCount: Int { YDAggCore.allPlatforms.filter(core.isLoggedIn).count }
 
     var body: some View {
@@ -34,6 +36,8 @@ struct AggSettingsPage: View {
                     row(.pond)
                 }
                 group("其他") {
+                    row(.storage, value: cacheText)
+                    divider
                     row(.notices, badge: notices.unread, value: notices.items.isEmpty ? "暂无" : nil)
                     divider
                     action(symbol: "exclamationmark.bubble.fill", tint: Color(red: 0.95, green: 0.3, blue: 0.3), title: "反馈",
@@ -48,6 +52,10 @@ struct AggSettingsPage: View {
             .padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 20)
         }
         .scrollIndicators(.hidden)
+        .task {
+            let b = await Task.detached(priority: .utility) { CacheLimit.cacheBytes() }.value
+            cacheText = ByteCountFormatter.string(fromByteCount: b, countStyle: .file)
+        }
     }
 
     // MARK: 分组 / 行

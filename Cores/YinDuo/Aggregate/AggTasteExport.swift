@@ -1,5 +1,15 @@
 import CodaCore
 import SwiftUI
+import UniformTypeIdentifiers
+
+/// 给系统「存储到」面板用的 JSON 文件
+struct TasteJSONDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.json] }
+    var data: Data
+    init(url: URL) { data = (try? Data(contentsOf: url)) ?? Data() }
+    init(configuration: ReadConfiguration) throws { data = configuration.file.regularFileContents ?? Data() }
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper { FileWrapper(regularFileWithContents: data) }
+}
 
 // 我的页「导出歌单给池音」：先列出能导的东西让用户勾选（我的喜欢 / 歌单 / 收藏专辑，
 // 融合推荐、各平台推荐、雷达、排行榜），勾完才去拉歌，生成一个只含歌名 + 歌手 + 专辑的 JSON 文件。
@@ -18,7 +28,7 @@ struct TasteExportItem: Identifiable {
 
 @MainActor
 final class AggTasteExporter: ObservableObject {
-    enum Phase: Equatable { case idle, scanning, choosing, working(String, Int, Int), ready(Int, Int), saved(Int, Int), failed(String) }
+    enum Phase: Equatable { case idle, scanning, choosing, working(String, Int, Int), ready(Int, Int), saved(Int, Int, String), failed(String) }
     @Published var phase: Phase = .idle
     @Published var items: [TasteExportItem] = []
     @Published var picked: Set<String> = []
@@ -116,15 +126,43 @@ final class AggTasteExporter: ObservableObject {
             }
             if Task.isCancelled { return }
             guard !lists.isEmpty else { phase = .failed("勾的这些都没取到歌，可能是平台暂时没响应，稍后再试"); return }
-            do { file = try TasteSync.export(lists, writer: "音多"); phase = .ready(lists.count, total) }
+            do { file = try TasteSync.export(lists, writer: "音多", source: Self.sourceLabel(chosen)); phase = .ready(lists.count, total) }
             catch { phase = .failed(error.localizedDescription) }
         }
     }
 
     func cancel() { task?.cancel(); if case .working = phase { phase = .choosing } }
 
-    /// 点了「保存文件」：系统分享面板接手，之后标成「已交给系统」
-    func markSaved() { if case .ready(let l, let n) = phase { phase = .saved(l, n) } }
+    /// 文件名里的来源：只选了一家就用这家的名字（汽水音乐 / 网易云…），融合类叫「融合」，两家用「+」连，更多写「某某等N家」
+    static func sourceLabel(_ items: [TasteExportItem]) -> String {
+        var names: [String] = []
+        for it in items {
+            let n = it.platform.isEmpty ? "融合" : YDAggCore.shared.name(it.platform)
+            if !names.contains(n) { names.append(n) }
+        }
+        switch names.count {
+        case 0: return ""
+        case 1, 2: return names.joined(separator: "+")
+        default: return "\(names[0])等\(names.count)家"
+        }
+    }
+
+    /// 「存储到」面板真的存成功了才标成已保存，并记下存到哪
+    func markSaved(_ where_: String) {
+        switch phase {
+        case .ready(let l, let n), .saved(let l, let n, _): phase = .saved(l, n, where_)
+        default: break
+        }
+    }
+
+    /// 把系统返回的路径翻成人能看懂的位置
+    static func describe(_ url: URL) -> String {
+        let p = url.path
+        var dir = url.deletingLastPathComponent().lastPathComponent
+        if p.contains("Mobile Documents") { return "iCloud 云盘 › \(dir)" }
+        if p.contains("/Documents") && p.contains("/Containers/") == false && dir == "Documents" { dir = "我的 iPhone" }
+        return "\(dir) › \(url.lastPathComponent)"
+    }
     func backToChoose() { phase = .choosing }
 }
 
@@ -169,6 +207,8 @@ struct AggTasteExportSheet: View {
     @Environment(\.dismiss) private var dismiss
     /// nil = 第一层（大类卡片）；有值 = 已点进某一类
     @State private var open: String?
+    @State private var exporting = false
+    @State private var exportError: String?
 
     private static let tints: [Color] = [.cyan, .pink, .orange, .green, .purple, .yellow, .mint, .indigo]
 
@@ -199,6 +239,15 @@ struct AggTasteExportSheet: View {
             }
         }
         .task { if ex.phase == .idle { await ex.scan() } }
+        .fileExporter(isPresented: $exporting,
+                      document: ex.file.map { TasteJSONDocument(url: $0) },
+                      contentType: .json,
+                      defaultFilename: ex.file?.deletingPathExtension().lastPathComponent ?? "音多歌单") { r in
+            switch r {
+            case .success(let u): exportError = nil; ex.markSaved(AggTasteExporter.describe(u))
+            case .failure(let e): exportError = "没存成功：\(e.localizedDescription)"
+            }
+        }
     }
 
     // MARK: 顶栏：随阶段变化，让人一直知道自己在第几步
@@ -268,22 +317,23 @@ struct AggTasteExportSheet: View {
             center {
                 Image(systemName: "doc.badge.arrow.up.fill").font(.system(size: 46)).foregroundStyle(.orange)
                 Text("还差最后一步：保存文件").font(.system(size: 19, weight: .bold))
-                Text("已整理好 \(l) 份、\(n) 首，现在只在池音的缓存里。\n点下面的按钮存到「文件」，池音才能读到。")
+                Text("已整理好 \(l) 份、\(n) 首。\n已自动存一份到「文件 › 我的 iPhone › 音多」：\n\(ex.file?.lastPathComponent ?? "")\n想放到 iCloud 云盘等别处，点下面选位置。")
                     .font(.system(size: 13)).foregroundStyle(.white.opacity(0.6)).multilineTextAlignment(.center)
-                if let f = ex.file {
-                    ShareLink(item: f) { bigLabel("保存文件 / 发给池音", "square.and.arrow.down.fill", filled: true) }
-                        .simultaneousGesture(TapGesture().onEnded { ex.markSaved() })
+                if ex.file != nil {
+                    Button { exporting = true } label: { bigLabel("选择保存位置", "folder.badge.plus", filled: true) }.buttonStyle(.plain)
                 }
+                if let e = exportError { Text(e).font(.system(size: 12.5)).foregroundStyle(.red) }
                 Button("重新选择内容") { ex.backToChoose() }.font(.system(size: 14)).foregroundStyle(.white.opacity(0.55))
             }
-        case .saved(let l, let n):
+        case .saved(let l, let n, let place):
             center {
                 Image(systemName: "checkmark.seal.fill").font(.system(size: 46)).foregroundStyle(.green)
-                Text("文件已交给系统").font(.system(size: 19, weight: .bold))
-                Text("\(l) 份 · \(n) 首。到池音「设置 → 导入音多歌单」选这个文件。\n如果刚才在分享面板里没保存成功，可以再点一次。")
+                Text("已保存").font(.system(size: 19, weight: .bold))
+                Text("\(l) 份 · \(n) 首\n存在：\(place)\n另有一份在「文件 › 我的 iPhone › 音多」。\n到池音「设置 → 导入音多歌单」选这个文件。")
                     .font(.system(size: 13)).foregroundStyle(.white.opacity(0.6)).multilineTextAlignment(.center)
+                Button { exporting = true } label: { bigLabel("再存到别处", "folder.badge.plus", filled: false) }.buttonStyle(.plain)
                 if let f = ex.file {
-                    ShareLink(item: f) { bigLabel("再保存一次", "square.and.arrow.down", filled: false) }
+                    ShareLink(item: f) { Label("用分享发送（AirDrop 等）", systemImage: "square.and.arrow.up").font(.system(size: 13.5)) }.tint(.cyan)
                 }
                 Button("继续导别的") { ex.backToChoose() }.font(.system(size: 14)).foregroundStyle(.white.opacity(0.55))
             }

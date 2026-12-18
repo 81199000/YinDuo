@@ -22,7 +22,7 @@ struct YinDuoApp: App {
 /// 三种姿态共用同一棵视图树，PondView 永不重建。
 struct YinDuoRoot: View {
     @State private var controller = PondController(theme: "pebbles")
-    @StateObject private var player = SongPlayer()
+    @StateObject private var player = SongPlayer.shared   // 单例：CarPlay 冷启动时手机界面还没建也要能放
     @Environment(\.scenePhase) private var scenePhase
     @State private var engine = SkyLyrics()
     @State private var floater = FloatLyrics()
@@ -215,6 +215,7 @@ struct YinDuoRoot: View {
         .modifier(HingeReader(openDegrees: $hingeDeg, closed: $hingeClosed))
         .onAppear {
             CoreSlots.debugAutoplay(player)
+            CacheLimit.startMonitoring()   // 缓存超上限自动清（设置 → 储存空间）
             #if targetEnvironment(macCatalyst)
             MacWindow.configure()
             #endif

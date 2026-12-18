@@ -128,6 +128,8 @@ enum LyricTranslation {
 /// 播放器：本地 mp3 / 汽水音乐 + LRC + 播放队列。音量包络喂给鱼池做水面轻颤。
 @MainActor
 final class SongPlayer: NSObject, ObservableObject {
+    /// 全 App 只有这一个播放器（界面、CarPlay、手表都用它）
+    static let shared = SongPlayer()
     @Published private(set) var title: String
     @Published private(set) var artist: String
     @Published private(set) var lines: [LyricLine] = []
@@ -144,6 +146,10 @@ final class SongPlayer: NSObject, ObservableObject {
     @Published private(set) var queue: [CoreSong] = []
     @Published private(set) var index = 0
     @Published private(set) var sourceName = ""
+    /// 播放方式：顺序 / 随机 / 单曲循环（底栏滚筒长按菜单里切，记住上次选的）
+    @Published private(set) var playMode: PlayMode = PlayMode(rawValue: UserDefaults.standard.string(forKey: PlayMode.storageKey) ?? "") ?? .order
+    /// 切到随机前后面那段的原顺序，切回顺序时还原（只还原还在队列里的）
+    private var orderBeforeShuffle: [String]?
     /// 当前歌曲详情（作词作曲 / 计数 / 是否喜欢 / 分享链接），汽水歌才有。
     @Published private(set) var info: CoreTrackInfo?
     /// 当前音频文件的实际音质。
@@ -449,6 +455,14 @@ final class SongPlayer: NSObject, ObservableObject {
         queue = kept.indices.map { songs[$0] }
         sourceName = name
         warmBackup = []; warmBackupIDs = []
+        orderBeforeShuffle = nil
+        if playMode == .shuffle, queue.indices.contains(kept.start) {
+            // 随机模式下点开新列表：点的那首先放，其余打乱（记下原顺序，切回顺序可还原）
+            var rest = queue; let first = rest.remove(at: kept.start)
+            orderBeforeShuffle = rest.map(\.id)
+            queue = [first] + rest.shuffled()
+            jump(to: 0); return
+        }
         jump(to: kept.start)
     }
 
@@ -744,6 +758,35 @@ final class SongPlayer: NSObject, ObservableObject {
         advance()
     }
 
+    /// 切播放方式。随机 = 把当前这首后面的打乱（「接下来播放」看到的就是真实顺序）；切回顺序 = 还原原来的先后。
+    func setPlayMode(_ m: PlayMode) {
+        guard m != playMode else { return }
+        let was = playMode
+        playMode = m
+        UserDefaults.standard.set(m.rawValue, forKey: PlayMode.storageKey)
+        if m == .shuffle, queue.indices.contains(index), index + 1 < queue.count {
+            let rest = Array(queue[(index + 1)...])
+            orderBeforeShuffle = rest.map(\.id)
+            queue = Array(queue[...index]) + rest.shuffled()
+        } else if was == .shuffle, let order = orderBeforeShuffle, queue.indices.contains(index), index + 1 < queue.count {
+            let rank = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
+            let rest = Array(queue[(index + 1)...]).enumerated()
+                .sorted { (rank[$0.element.id] ?? order.count + $0.offset) < (rank[$1.element.id] ?? order.count + $1.offset) }
+                .map(\.element)
+            queue = Array(queue[...index]) + rest
+        }
+        if m != .shuffle { orderBeforeShuffle = nil }
+        if m == .repeatOne { naturalPending = false }
+        prefetchAhead()
+        notice(m.title)
+    }
+
+    /// 单曲循环：这首放完从头再来
+    private func replayCurrent() {
+        if isExternal { core.external?.seek(0); play() } else { player?.seek(0); player?.play(); isPlaying = player?.isPlaying ?? false }
+        NowPlaying.update(self)
+    }
+
     private func advance() {
         guard hasQueue else { nextLine(); return }
         if index + 1 < queue.count { jump(to: index + 1) }
@@ -914,6 +957,7 @@ final class SongPlayer: NSObject, ObservableObject {
 
     /// 播完（或提前交叉）后往下走：队列里有下一首就切，推荐流到底先续一批。
     private func advanceAfterEnd(_ t: SongTransition) {
+        if playMode == .repeatOne { replayCurrent(); return }
         if index + 1 < queue.count { jump(to: index + 1, transition: t) }
         else if feed != nil { Task { await extendFeed(); if index + 1 < queue.count { jump(to: index + 1, transition: .ended) } } }
     }
@@ -939,7 +983,7 @@ final class SongPlayer: NSObject, ObservableObject {
         warmTick()
         NowPlaying.carLyricTick(self)
         if isExternal { externalTick(); return }
-        guard isPlaying, !naturalPending, let player, hasQueue, isCurrentTrackLoaded,
+        guard isPlaying, !naturalPending, let player, hasQueue, isCurrentTrackLoaded, playMode != .repeatOne,
               index + 1 < queue.count else { return }
         let next = queue[index + 1]
         if player.renderedRemaining < 12, Int(player.renderedRemaining * 10) % 10 == 0 {
@@ -954,7 +998,7 @@ final class SongPlayer: NSObject, ObservableObject {
 
     /// 把队列里下一首（同是外部播放的）塞进系统播放器队列，让系统提前缓冲。
     private func enqueueNextExternal() {
-        guard let ext = core.external, queue.indices.contains(index + 1) else { return }
+        guard let ext = core.external, playMode != .repeatOne, queue.indices.contains(index + 1) else { return }
         let next = queue[index + 1]
         Task { await ext.enqueueNext(id: next.trackID) }
     }
@@ -971,6 +1015,7 @@ final class SongPlayer: NSObject, ObservableObject {
         if let eid = ext.currentEntryID, hasQueue, queue.indices.contains(index + 1), queue[index + 1].trackID == eid,
            current?.trackID != eid {
             externalEndSeen = 0
+            if playMode == .repeatOne { jump(to: index, transition: .ended); return }   // 切单曲循环前已排进系统队列的下一首：拉回这首
             jump(to: index + 1, transition: .ended)
             return
         }
@@ -1168,5 +1213,17 @@ extension UserDefaults {
     /// 没设置过时返回默认值（`bool(forKey:)` 没设置过是 false）。
     func bool(forKey key: String, default value: Bool) -> Bool {
         object(forKey: key) == nil ? value : bool(forKey: key)
+    }
+}
+
+/// 播放方式（底栏滚筒长按菜单顶上那排）
+enum PlayMode: String, CaseIterable {
+    case repeatOne, shuffle, order
+    static let storageKey = "playMode"
+    var title: String {
+        switch self { case .repeatOne: "单曲循环"; case .shuffle: "随机播放"; case .order: "顺序播放" }
+    }
+    var icon: String {
+        switch self { case .repeatOne: "repeat.1"; case .shuffle: "shuffle"; case .order: "repeat" }
     }
 }

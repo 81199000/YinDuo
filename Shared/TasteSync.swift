@@ -64,18 +64,32 @@ struct TasteSnapshot: Codable, Sendable {
 enum TasteSync {
     enum Failure: LocalizedError {
         case unreadable
-        var errorDescription: String? { "这个文件读不了，请选音多导出的「音多歌单.json」" }
+        var errorDescription: String? { "这个文件读不了，请选音多导出的「音多歌单-….json」" }
     }
 
-    /// 写成临时文件，返回路径，供系统分享
-    static func export(_ lists: [TasteList], writer: String) throws -> URL {
+    /// 写成临时文件，返回路径，供系统分享。
+    /// 文件名带来源和导出时间（如「音多歌单-汽水音乐-20261215-1130.json」），每次导出各是各的，不互相覆盖。
+    static func export(_ lists: [TasteList], writer: String, source: String = "") throws -> URL {
         let snap = TasteSnapshot(lists: lists, updatedAt: Date(), writer: writer)
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .withoutEscapingSlashes]
         enc.dateEncodingStrategy = .iso8601
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("音多歌单.json")
-        try enc.encode(snap).write(to: url, options: .atomic)
+        let data = try enc.encode(snap)
+        let name = fileName(source: source, date: snap.updatedAt)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        try data.write(to: url, options: .atomic)
+        // 同时存一份到 App 自己的文档目录：「文件 › 我的 iPhone › 音多」里随时能找到，不依赖分享面板
+        if let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
+            try? data.write(to: docs.appendingPathComponent(name), options: .atomic)
+        }
         return url
+    }
+
+    static func fileName(source: String, date: Date) -> String {
+        let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyyMMdd-HHmm"
+        let bad = CharacterSet(charactersIn: "/\\:?*\"<>|")
+        let src = source.components(separatedBy: bad).joined().trimmingCharacters(in: .whitespaces)
+        return (src.isEmpty ? "音多歌单-" : "音多歌单-\(src)-") + f.string(from: date) + ".json"
     }
 
     /// 读用户选的文件（来自文件选择器，需要安全作用域）
