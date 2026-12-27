@@ -11,8 +11,11 @@ import UIKit
 
 enum YinDuoRemote {
     #if targetEnvironment(macCatalyst)
-    /// Mac 版单独发版，读自己的版本清单（格式同软件源），不跟 iOS 的版本号比。
-    static let sourceURL = URL(string: "https://dl.oneduo.app/yinduo/mac/latest.json")!
+    /// Mac 版单独发版，清单和安装包都挂在 GitHub 固定的 mac 发行页（附件直链，不占接口次数）；
+    /// 不读 releases/latest，那是 iPhone 版的。2.3 读 dl.oneduo.app，发版脚本两边都写。
+    /// YD_UPDATE_SOURCE 只用于本机测试更新流程；换了来源，安装包照样要过签名校验。
+    static let sourceURL = ProcessInfo.processInfo.environment["YD_UPDATE_SOURCE"].flatMap(URL.init(string:))
+        ?? URL(string: "https://github.com/81199000/YinDuo/releases/download/mac/latest.json")!
     #else
     static let sourceURL = URL(string: "https://dl.oneduo.app/yinduo/yinduo.json")!
     #endif
@@ -48,6 +51,8 @@ enum YinDuoAbout {
     /// 开源仓库（关于页「源码」）和官网。
     static let sourceURL = URL(string: "https://github.com/81199000/YinDuo")!
     static let siteURL = URL(string: "https://oneduo.app")!
+    /// Mac 版下载页
+    static let macReleaseURL = URL(string: "https://github.com/81199000/YinDuo/releases/tag/mac")!
 
     /// 通知 / 关于里的链接：抖音链接拉不起就开官网，其它直接打开。
     @MainActor static func open(_ url: URL) {
@@ -64,11 +69,21 @@ enum YinDuoAbout {
 
 // MARK: - 版本更新
 
-struct YinDuoRelease: Equatable {
+struct YinDuoRelease: Equatable, Identifiable {
     let version: String
     let date: String
     let notes: String
     let page: URL?
+    /// Mac 版自动更新用的安装包；清单里没写 sha256 就是 nil。
+    var package: YinDuoPackage?
+    var id: String { version }
+}
+
+struct YinDuoPackage: Equatable {
+    let url: String
+    let size: Int64
+    let sha256: String
+    let minOS: String?
 }
 
 @MainActor
@@ -82,13 +97,16 @@ final class YinDuoUpdate: ObservableObject {
     var hasUpdate: Bool { latest.map { Self.newer($0.version, than: YinDuoAbout.version) } ?? false }
 
     /// 启动时调一次（顺带完成当天的用户数统计）；关于页「检查更新」再手动调。
-    func check() async {
+    func check(auto: Bool = true) async {
         guard !checking else { return }
         checking = true; failed = false
         defer { checking = false; checkedAt = Date() }
         guard let data = await YinDuoRemote.get(YinDuoRemote.sourceURL) else { failed = true; return }
         latest = Self.parse(data)
         AppLog.write("update 软件源 \(latest?.version ?? "无") 本机 \(YinDuoAbout.version)")
+        #if targetEnvironment(macCatalyst)
+        if hasUpdate, let latest { MacUpdate.shared.prepare(latest, auto: auto) }
+        #endif
     }
 
     /// 软件源 JSON（全能签格式）：apps[0].version / versionDate / versionDescription / downloadURL。
@@ -97,8 +115,12 @@ final class YinDuoUpdate: ObservableObject {
               let app = (obj["apps"] as? [[String: Any]])?.first,
               let ver = app["version"] as? String, ver.first?.isNumber == true else { return nil }
         let page = (app["pageURL"] as? String ?? obj["website"] as? String).flatMap(URL.init(string:))
+        var pkg: YinDuoPackage?
+        if let u = app["downloadURL"] as? String, let n = app["size"] as? NSNumber, let h = app["sha256"] as? String {
+            pkg = YinDuoPackage(url: u, size: n.int64Value, sha256: h, minOS: obj["minOS"] as? String)
+        }
         return YinDuoRelease(version: ver, date: app["versionDate"] as? String ?? "",
-                             notes: app["versionDescription"] as? String ?? "", page: page)
+                             notes: app["versionDescription"] as? String ?? "", page: page, package: pkg)
     }
 
     /// 1.2.10 > 1.2.9：按段比数字。

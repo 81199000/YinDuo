@@ -47,7 +47,7 @@ enum FCFeedbackApp {
 /// 音多操作日志：Documents/yinduo.log，一行一条，超 400KB 砍掉前一半。
 /// 反馈时把 play.log（播放取源）末尾也拼进来，方便查「放不了 / 切歌慢」。
 enum AppLog {
-    static let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("yinduo.log")
+    static let url = LogFolder.url.appendingPathComponent("yinduo.log")
     private static let queue = DispatchQueue(label: "yinduo.applog")
 
     static func write(_ s: String) {
@@ -69,7 +69,7 @@ enum AppLog {
     }
 
     static func snapshotPlayLog() {
-        let play = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("play.log")
+        let play = LogFolder.url.appendingPathComponent("play.log")
         guard let d = try? Data(contentsOf: play), !d.isEmpty else { return }
         let tail = String(decoding: d.suffix(40_000), as: UTF8.self)
         write("---- play.log 末尾 ----\n" + tail + "---- play.log 结束 ----")

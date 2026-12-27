@@ -4,7 +4,7 @@ import UIKit
 import WidgetKit
 
 /// Mac 版：加载 AppKit 插件（PlugIns/YinDuoMacBridge.bundle），实现「关窗口后台继续放」+ 菜单栏常驻播放控制。
-/// 插件只认两个入口：start:（命令回调：prev / toggle / next）、update:（播放状态字典）。
+/// 插件只认三个入口：start:（命令回调：prev / toggle / next）、update:（播放状态字典）、updater:reply:（自动更新，见 MacUpdate.swift）。
 @MainActor
 enum MacMenuBar {
     private static var bridge: NSObject?
@@ -13,13 +13,18 @@ enum MacMenuBar {
     private static var coverURL: URL?
     private static var coverData: Data?
 
-    static func start(_ player: SongPlayer) {
-        guard bridge == nil,
-              let url = Bundle.main.builtInPlugInsURL?.appendingPathComponent("YinDuoMacBridge.bundle"),
+    /// 加载插件，只加载一次；检查更新可能比 start 早到
+    static func load() -> NSObject? {
+        if let bridge { return bridge }
+        guard let url = Bundle.main.builtInPlugInsURL?.appendingPathComponent("YinDuoMacBridge.bundle"),
               let b = Bundle(url: url), b.load(),
-              let cls = b.principalClass as? NSObject.Type else { return }
-        let o = cls.init()
-        bridge = o
+              let cls = b.principalClass as? NSObject.Type else { return nil }
+        bridge = cls.init()
+        return bridge
+    }
+
+    static func start(_ player: SongPlayer) {
+        guard timer == nil, let o = load() else { return }
         let h: @convention(block) (NSString) -> Void = { cmd in
             DispatchQueue.main.async {
                 switch cmd as String {

@@ -238,7 +238,7 @@ struct SettingsAboutPage: View {
                 }
                 Spacer()
                 Button {
-                    Task { await update.check() }
+                    Task { await update.check(auto: false) }
                 } label: {
                     Group {
                         if update.checking { ProgressView().controlSize(.small).tint(.white) }
@@ -256,12 +256,16 @@ struct SettingsAboutPage: View {
                 }
                 Text("装新版不会丢登录和设置。")
                     .font(.system(size: 12)).foregroundStyle(.white.opacity(0.5))
+                #if targetEnvironment(macCatalyst)
+                MacUpdateAction(release: r)
+                #else
                 Button { YinDuoAbout.open(r.page ?? YinDuoAbout.siteURL) } label: {
                     Text("去官网下载新版").font(.system(size: 14, weight: .bold)).foregroundStyle(.black)
                         .frame(maxWidth: .infinity).frame(height: 42)
                         .background(Color.cyan, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
                 .buttonStyle(.plain)
+                #endif
             }
         }
         .padding(15)

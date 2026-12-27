@@ -213,6 +213,9 @@ struct YinDuoRoot: View {
         .overlay(alignment: .top) { PlayFailBannerView() }   // 放不了时的醒目提示（面板盖着时底栏小字看不到）
         .modifier(SettingsFeedbackHost())   // 问题反馈 / 我的反馈全屏表单
         .modifier(YinDuoServicesHost())     // 检查更新（兼用户数统计）、通知弹窗、一次性设置迁移
+        #if targetEnvironment(macCatalyst)
+        .modifier(MacUpdateHost())          // 新版下好后提示重启更新
+        #endif
         .modifier(HingeReader(openDegrees: $hingeDeg, closed: $hingeClosed))
         .onAppear {
             CoreSlots.debugAutoplay(player)

@@ -491,7 +491,7 @@ struct AggTryTimeout: LocalizedError { var errorDescription: String? { "这家�
 /// 播放取源日志：Documents/play.log，一行一次尝试（时间 · 歌 · 平台 · 耗时 · 结果），超 200KB 砍掉前一半。
 /// 用来查「切歌慢 / 放不了」到底是哪家、是超时还是报错。
 enum PlayLog {
-    private static let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("play.log")
+    private static let url = LogFolder.url.appendingPathComponent("play.log")
     static func write(_ song: YDSong, platform: String, seconds: Double, result: String) {
         let f = DateFormatter(); f.dateFormat = "MM-dd HH:mm:ss"
         let line = "\(f.string(from: Date())) \(song.title) - \(song.artist) [\(song.provider)→\(platform)] \(String(format: "%.1f", seconds))s \(result)\n"

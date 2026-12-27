@@ -5,7 +5,8 @@ import ObjectiveC
 /// 两件事：
 /// 1. 关窗口 = 藏起窗口、音乐接着放（红色关闭键 / ⌘W 都走 performClose:）；点 Dock 图标或菜单栏「显示音多」再叫回来；⌘Q 才真正退出。
 /// 2. 菜单栏常驻：图标 + 正在放的歌名（或当前这句歌词），点开是封面、上一首 / 播放暂停 / 下一首。
-/// 跟主程序只走两个入口：start:（注册命令回调）、update:（推送播放状态字典），不共享类型。
+/// 3. 自动更新（YDMacUpdater.swift）：下载校验好后菜单栏多一项「重启更新」。
+/// 跟主程序只走三个入口：start:（注册命令回调）、update:（推送播放状态字典）、updater:reply:（更新），不共享类型。
 @objc(YDMacBridge)
 final class YDMacBridge: NSObject, NSMenuDelegate {
     private var item: NSStatusItem?
@@ -46,6 +47,36 @@ final class YDMacBridge: NSObject, NSMenuDelegate {
         if new["cover"] == nil { coverImage = nil }
         state = new
         refreshButton()
+    }
+
+    // MARK: 自动更新
+
+    private lazy var updater = YDMacUpdater.forRunningApp()
+
+    /// req 的 cmd：prepare（version / url / size / sha256 / auto）下载并校验；install 换成新版并重启。reply 在主线程回。
+    @objc func updater(_ req: NSDictionary, reply: @escaping (NSDictionary) -> Void) {
+        let back: ([String: Any]) -> Void = { r in DispatchQueue.main.async { reply(r as NSDictionary) } }
+        if req["cmd"] as? String == "install" { installUpdate(back); return }
+        guard let v = req["version"] as? String, let u = (req["url"] as? String).flatMap(URL.init(string:)),
+              let size = req["size"] as? NSNumber, let sha = req["sha256"] as? String else { return }
+        updater.prepare(.init(version: v, url: u, size: size.int64Value, sha256: sha), auto: (req["auto"] as? NSNumber)?.boolValue ?? true, reply: back)
+    }
+
+    private func installUpdate(_ back: ([String: Any]) -> Void) {
+        do { try updater.install() } catch {
+            back(["stage": "error", "msg": (error as? YDMacUpdater.Failure)?.msg ?? "更新没成功，还是原来的版本"]); return
+        }
+        Self.quitting = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { exit(0) }   // 正常退出被拦住时兜底
+        NSApp.terminate(nil)
+    }
+
+    @objc private func restartToUpdate() {
+        installUpdate { r in
+            let a = NSAlert()
+            a.messageText = "更新没成功"; a.informativeText = r["msg"] as? String ?? ""
+            a.runModal()
+        }
     }
 
     // MARK: 菜单栏
@@ -95,6 +126,11 @@ final class YDMacBridge: NSObject, NSMenuDelegate {
         let ly = NSMenuItem(title: "菜单栏显示歌词", action: #selector(toggleLyrics), keyEquivalent: "")
         ly.target = self; ly.state = showLyrics ? .on : .off
         menu.addItem(ly)
+        if let v = updater.ready?.version {
+            let up = NSMenuItem(title: "重启更新到 \(v)", action: #selector(restartToUpdate), keyEquivalent: "")
+            up.target = self
+            menu.addItem(up)
+        }
         let show = NSMenuItem(title: "显示音多窗口", action: #selector(showWindow), keyEquivalent: "")
         show.target = self
         menu.addItem(show)
