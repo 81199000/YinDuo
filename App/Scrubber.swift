@@ -49,7 +49,7 @@ struct ScrubBubbleView: View {
     @ObservedObject private var b = ScrubBubble.shared
     var body: some View {
         GeometryReader { g in
-            let me = g.frame(in: .global)
+            let me = g.frame(in: .named(OpsTourOverlay.space))
             let tf = b.trackFrame
             let tw: CGFloat = 118
             let cx = tf.minX + tf.width * b.fraction - me.minX
@@ -87,7 +87,7 @@ struct Scrubber: View {
                 let chorus = player.info?.chorusStart.map { CGFloat($0 / max(player.duration, 1)) }
                 let L = DockTrackLayout.self
                 let fakeOn = ScrubBubble.fake != nil
-                let _ = { if fakeOn { ScrubBubble.shared.trackFrame = g.frame(in: .global) } }()
+                let _ = { if fakeOn { ScrubBubble.shared.trackFrame = g.frame(in: .named(OpsTourOverlay.space)) } }()
                 let knob = (dragFraction == nil && !fakeOn) ? L.knob : L.knobDragging
                 let track = (dragFraction == nil && !fakeOn) ? L.track : L.trackDragging
                 ZStack(alignment: .leading) {
@@ -113,7 +113,7 @@ struct Scrubber: View {
                             if horizontal == true {
                                 let x = min(1, max(0, v.location.x / w))
                                 dragFraction = x
-                                ScrubBubble.shared.trackFrame = g.frame(in: .global)
+                                ScrubBubble.shared.trackFrame = g.frame(in: .named(OpsTourOverlay.space))
                                 // 时间气泡由胶囊外面那层画（里面一裁就看不见了）
                                 ScrubBubble.shared.show(fraction: x, time: Double(x) * player.duration, total: player.duration)
                             }

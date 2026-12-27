@@ -127,7 +127,7 @@ struct SettingsNoticesPage: View {
                     VStack(spacing: 10) {
                         Image(systemName: "bell.slash").font(.system(size: 30)).foregroundStyle(.white.opacity(0.35))
                         Text(loading ? "正在获取…" : "暂时没有通知").foregroundStyle(.white.opacity(0.55))
-                        Text("新功能、使用教程会在这里发，也可以关注我们的抖音").font(.system(size: 12)).foregroundStyle(.white.opacity(0.4))
+                        Text("新功能、使用教程会在这里发").font(.system(size: 12)).foregroundStyle(.white.opacity(0.4))
                     }
                     .frame(maxWidth: .infinity).padding(.vertical, 50)
                 } else {
@@ -139,7 +139,6 @@ struct SettingsNoticesPage: View {
                     }
                     ForEach(notices.items) { n in card(n) }
                 }
-                if CoreSlots.showPersonalLinks { DouyinCard() }
             }
             .padding(.horizontal, 16).padding(.bottom, 16)
         }
@@ -174,43 +173,10 @@ struct SettingsNoticesPage: View {
     }
 }
 
-/// 我们的抖音：抖音色图标 + 名字 + 抖音号 + 一键打开。
-struct DouyinCard: View {
-    var body: some View {
-        Button { YinDuoAbout.openDouyin() } label: {
-            HStack(spacing: 14) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.black)
-                    Image(systemName: "music.note").font(.system(size: 22, weight: .heavy))
-                        .foregroundStyle(Color(red: 0.15, green: 0.95, blue: 0.93)).offset(x: -1.2, y: -1.2)
-                    Image(systemName: "music.note").font(.system(size: 22, weight: .heavy))
-                        .foregroundStyle(Color(red: 1.0, green: 0.17, blue: 0.33)).offset(x: 1.2, y: 1.2).blendMode(.screen)
-                }
-                .frame(width: 48, height: 48)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("抖音 · \(YinDuoAbout.douyinName)").font(.system(size: 16, weight: .bold))
-                    Text("抖音号 \(YinDuoAbout.douyinID) · 教程和新功能都在这").font(.system(size: 12)).foregroundStyle(.white.opacity(0.55))
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 6)
-                Text("去关注").font(.system(size: 13, weight: .bold)).foregroundStyle(.white)
-                    .padding(.horizontal, 12).padding(.vertical, 7)
-                    .background(Color(red: 1.0, green: 0.17, blue: 0.33), in: Capsule())
-            }
-            .padding(14)
-            .liquidGlass(RoundedRectangle(cornerRadius: 20, style: .continuous), interactive: true)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("settings.douyinCard")
-    }
-}
-
 // MARK: - 关于页
 
 struct SettingsAboutPage: View {
     @ObservedObject private var update = YinDuoUpdate.shared
-    @State private var copied = false
 
     var body: some View {
         ScrollView {
@@ -224,13 +190,8 @@ struct SettingsAboutPage: View {
                 .padding(.top, 10)
 
                 if CoreSlots.showPersonalLinks { updateCard }
-                if CoreSlots.showPersonalLinks { DouyinCard() }
 
                 VStack(spacing: 0) {
-                    if CoreSlots.showPersonalLinks {
-                        info("抖音号", YinDuoAbout.douyinID, copy: true)
-                        Divider().overlay(.white.opacity(0.08)).padding(.leading, 16)
-                    }
                     info("支持平台", CoreSlots.supportedPlatforms)
                     Divider().overlay(.white.opacity(0.08)).padding(.leading, 16)
                     info("账号凭证", "只存在本机，不上传")
@@ -255,7 +216,7 @@ struct SettingsAboutPage: View {
                 }
                 .liquidGlass(RoundedRectangle(cornerRadius: 20, style: .continuous))
 
-                if CoreSlots.showPersonalLinks { otherApps }
+                if CoreSlots.showPersonalLinks { YinDuoAboutSections() }
 
                 Text(CoreSlots.aboutDisclaimer)
                     .font(.system(size: 12)).foregroundStyle(.white.opacity(0.4)).multilineTextAlignment(.center)
@@ -293,10 +254,10 @@ struct SettingsAboutPage: View {
                 if !r.notes.isEmpty {
                     Text(r.notes).font(.system(size: 13)).foregroundStyle(.white.opacity(0.75)).fixedSize(horizontal: false, vertical: true)
                 }
-                Text("新版安装教程在我们抖音里，装新版不会丢登录和设置。")
+                Text("装新版不会丢登录和设置。")
                     .font(.system(size: 12)).foregroundStyle(.white.opacity(0.5))
-                Button { YinDuoAbout.openDouyin() } label: {
-                    Text("去抖音看怎么更新").font(.system(size: 14, weight: .bold)).foregroundStyle(.black)
+                Button { YinDuoAbout.open(r.page ?? YinDuoAbout.siteURL) } label: {
+                    Text("去官网下载新版").font(.system(size: 14, weight: .bold)).foregroundStyle(.black)
                         .frame(maxWidth: .infinity).frame(height: 42)
                         .background(Color.cyan, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
@@ -305,37 +266,6 @@ struct SettingsAboutPage: View {
         }
         .padding(15)
         .liquidGlass(RoundedRectangle(cornerRadius: 20, style: .continuous))
-    }
-
-    /// 我们的其他 App：每行图标 + 名字 + 一句话，点开对应 GitHub；底下一行去官网全部下载。
-    private var otherApps: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Text("我们的其他 App").font(.system(size: 13, weight: .semibold)).foregroundStyle(.white.opacity(0.5)).padding(.leading, 6)
-            VStack(spacing: 0) {
-                ForEach(YinDuoAbout.otherApps) { app in
-                    Button { UIApplication.shared.open(app.url) } label: {
-                        HStack(spacing: 14) {
-                            Image(app.icon).resizable().scaledToFill()
-                                .frame(width: 30, height: 30)
-                                .clipShape(RoundedRectangle(cornerRadius: 30 * 0.27, style: .continuous))
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(app.name).font(.system(size: 15.5, weight: .semibold))
-                                Text(app.blurb).font(.system(size: 12)).foregroundStyle(.white.opacity(0.5)).lineLimit(1)
-                            }
-                            Spacer(minLength: 8)
-                            Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(.white.opacity(0.3))
-                        }
-                        .padding(.horizontal, 15).frame(minHeight: 60)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("about.app.\(app.id)")
-                    Divider().overlay(.white.opacity(0.08)).padding(.leading, 60)
-                }
-                link("全部下载", "oneduo.app", YinDuoAbout.siteURL, id: "about.site")
-            }
-            .liquidGlass(RoundedRectangle(cornerRadius: 20, style: .continuous))
-        }
     }
 
     private func link(_ k: String, _ v: String, _ url: URL, id: String) -> some View {
@@ -361,21 +291,13 @@ struct SettingsAboutPage: View {
         return "启动时自动检查"
     }
 
-    private func info(_ k: String, _ v: String, copy: Bool = false) -> some View {
+    private func info(_ k: String, _ v: String) -> some View {
         HStack {
             Text(k).font(.system(size: 15))
             Spacer()
-            Text(copy && copied ? "已复制" : v).font(.system(size: 14)).foregroundStyle(.white.opacity(0.55)).lineLimit(1)
-            if copy { Image(systemName: "doc.on.doc").font(.system(size: 12)).foregroundStyle(.white.opacity(0.4)) }
+            Text(v).font(.system(size: 14)).foregroundStyle(.white.opacity(0.55)).lineLimit(1)
         }
         .padding(.horizontal, 16).frame(height: 48)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            guard copy else { return }
-            UIPasteboard.general.string = v
-            copied = true
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copied = false }
-        }
     }
 }
 

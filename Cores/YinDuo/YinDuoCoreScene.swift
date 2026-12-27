@@ -13,8 +13,10 @@ struct YinDuoCoreScene: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .modifier(QishuiVerificationSheet())
+            .onAppear { QishuiVerifyWindow.shared.start() }   // 汽水要二次验证（2046）时弹出的唯一窗口
+            #if !targetEnvironment(macCatalyst)   // Mac 本身就是电脑，手机直接扫码，不要浏览器登录
             .modifier(LanLoginHost())   // 浏览器登录页（入口在「我的」账号区和设置；首次启动五家都没登录时自动弹）
+            #endif
             .onReceive(YDQishui.shared.$isLoggedIn) { if $0 { player.startFusionIfIdle() } }
             // 登录失效：核心已自动退出这家，这里弹窗提醒重新登录
             .onReceive(YDPlatforms.shared.$expired) { ps in

@@ -35,6 +35,8 @@ final class EffectPlayer {
         var stalled = false
         /// 卡住那一刻的位置（节点暂停后拿不到 playerTime，进度停在这）
         var stallTime: Double = 0
+        /// 整首已放完、节点里没有排着的音频了：再点播放要从头排
+        var ended = false
         var unit: CrossfadeFaderUnit? { CrossfadeFaderNode.unit(fader) }
         var busy: Bool { file != nil }
     }
@@ -86,7 +88,7 @@ final class EffectPlayer {
             let n = Int(buffer.frameLength)
             var sum: Float = 0
             for i in stride(from: 0, to: n, by: 4) { sum += data[i] * data[i] }
-            self?.rms = sqrt(sum / Float(max(1, n / 4)))
+            self?.rms = sqrt(sum / Float(max(1, n / 4))) / max(EffectPlayer.tapVolume, 0.05)
             // 鱼池节拍：这里只把样本拷进环（不做 FFT），频谱在鱼池帧里算（App/PondBeat.swift）
             let right: UnsafePointer<Float>? = buffer.format.channelCount > 1 && !buffer.format.isInterleaved ? UnsafePointer(ch[1]) : nil
             if buffer.format.isInterleaved && buffer.format.channelCount > 1 { return }
@@ -131,11 +133,36 @@ final class EffectPlayer {
         isPlaying = false
     }
 
+    /// 引擎起不来时 isPlaying 为 false：按钮跟着它走，不能没声音还显示在放。
     func play() {
-        guard active.busy else { return }
+        if !resume() { pause() }
+    }
+
+    /// 真正起播，返回有没有起来。引擎被系统停过的，节点里排好的音频已经丢了，只重启引擎不会出声，要从停下的位置重排。
+    private func resume() -> Bool {
+        guard active.busy else { return false }
+        if isPlaying, !engine.isRunning { scheduleLost = true }
         try? AVAudioSession.sharedInstance().setActive(true)
-        if !engine.isRunning { engine.prepare(); try? engine.start() }
+        if !engine.isRunning {
+            engine.prepare()
+            do { try engine.start() } catch {
+                PlayTrace.note("音频引擎起不来：\(error)")
+                return false
+            }
+        }
         let d = active
+        if scheduleLost || d.ended {
+            let at = d.ended ? 0 : resumePoint(d)
+            for o in decks where o !== d && o.busy { stopDeck(o) }
+            flushEffects()
+            d.token += 1
+            d.node.stop()
+            if let file = d.file {
+                d.startFrame = AVAudioFramePosition(max(0, min(at, d.duration - 0.3)) * file.processingFormat.sampleRate)
+            }
+            schedule(d)
+            scheduleLost = false
+        }
         d.later?.cancel(); d.later = nil
         if d.pendingFadeIn > 0 {
             d.unit?.ramp(to: 1, seconds: d.pendingFadeIn, from: 0)
@@ -147,10 +174,42 @@ final class EffectPlayer {
         d.retiring = false
         if !d.stalled { d.node.play() }
         pausedAt = nil
+        deadTicks = 0
         isPlaying = true
+        return true
+    }
+
+    /// 引擎被系统停掉过（切输出设备 / 采样率变 / 打断），排好的音频作废，下次起播要重排
+    private var scheduleLost = false
+    /// 最近一次读到的渲染位置：引擎停了以后节点报不出位置，靠它接着放
+    private var lastRendered: (deck: ObjectIdentifier, token: Int, time: Double)?
+    private var deadTicks = 0
+
+    private func resumePoint(_ d: Deck) -> Double {
+        if let p = pausedAt, p.deck == ObjectIdentifier(d), p.token == d.token { return p.time }
+        if let p = lastRendered, p.deck == ObjectIdentifier(d), p.token == d.token { return p.time }
+        return d.file.map { Double(d.startFrame) / $0.processingFormat.sampleRate } ?? 0
+    }
+
+    /// 音频硬件变了、引擎被系统停掉：在放就接着放；这次没起来由 watch() 再试。
+    func recover() {
+        guard active.busy, !engine.isRunning else { return }
+        scheduleLost = true
+        if isPlaying { _ = resume() }
+    }
+
+    /// 每 0.1 秒核一次：说在放、引擎却停了 → 每 1 秒重试，3 次都起不来就如实变成暂停。
+    /// 等 1 秒再动手：来电等打断的通知会先到，由打断流程处理。
+    func watch() {
+        guard isPlaying else { deadTicks = 0; return }
+        if engine.isRunning { deadTicks = 0; _ = position(heard: false); return }
+        deadTicks += 1
+        guard deadTicks % 10 == 0 else { return }
+        if !resume(), deadTicks >= 30 { pause() }
     }
 
     func pause() {
+        if isPlaying, !engine.isRunning { scheduleLost = true }
         // 暂停后节点不再渲染、拿不到 playerTime，会退回段首：先记下此刻位置，暂停期间就报这个
         if active.busy, active.stalled { pausedAt = (ObjectIdentifier(active), active.token, active.stallTime) }
         if active.busy, active.node.isPlaying { pausedAt = (ObjectIdentifier(active), active.token, position(heard: true)) }
@@ -188,6 +247,17 @@ final class EffectPlayer {
     /// 睡眠定时淡出用的音量系数（0…1，乘在合流节点上，所有槽一起）。换歌不重置；由 SleepMode 每 0.25 秒小步调。
     var fadeGain: Float = 1 { didSet { bus.outputVolume = max(0, min(1, fadeGain)) } }
 
+    /// 用户音量（0…1，Mac 胶囊上的音量键调）：乘在总输出上，在音效 / 均衡器之后，不影响睡眠淡出。
+    /// 鱼池电平按音量折回去，调小音量鱼池不跟着变安静。
+    var userVolume: Float = 1 {
+        didSet {
+            let v = max(0, min(1, userVolume))
+            engine.mainMixerNode.outputVolume = v
+            EffectPlayer.tapVolume = v
+        }
+    }
+    nonisolated(unsafe) private static var tapVolume: Float = 1
+
     /// 耳朵此刻听到的位置。
     /// - playerTime 的采样数按播放节点自己的采样率算（不一定等于文件采样率，Hi-Res 96k 文件按 44.1k 除会越走越偏）；
     /// - 渲染出来的声音还要过 IO 缓冲 + 输出延迟（蓝牙耳机 0.2 秒上下）才进耳朵，歌词按听到的时间走。
@@ -203,8 +273,12 @@ final class EffectPlayer {
         if !isPlaying, let p = pausedAt, p.deck == ObjectIdentifier(d), p.token == d.token, !d.node.isPlaying { return p.time }
         if d.stalled { return max(base, d.stallTime) }
         guard let nodeTime = d.node.lastRenderTime, nodeTime.isSampleTimeValid,
-              let t = d.node.playerTime(forNodeTime: nodeTime), t.sampleRate > 0 else { return base }
-        let played = Double(t.sampleTime) / t.sampleRate - (heard && isPlaying ? outputDelay : 0)
+              let t = d.node.playerTime(forNodeTime: nodeTime), t.sampleRate > 0 else { return resumePoint(d) }
+        let rendered = Double(t.sampleTime) / t.sampleRate
+        if engine.isRunning, !scheduleLost {
+            lastRendered = (ObjectIdentifier(d), d.token, min(d.duration, max(base, base + rendered)))
+        }
+        let played = rendered - (heard && isPlaying ? outputDelay : 0)
         return min(d.duration, max(base, base + played))
     }
 
@@ -285,6 +359,7 @@ final class EffectPlayer {
         guard let file = d.file else { return }
         d.queued = 0
         d.stalled = false
+        d.ended = false
         if let stream = d.stream, !stream.isComplete {
             d.nextFrame = d.startFrame
             topUp(d)
@@ -297,6 +372,7 @@ final class EffectPlayer {
                                completionCallbackType: .dataPlayedBack) { [weak self] _ in
             Task { @MainActor in
                 guard let self, d.token == tok, d === self.active else { return }
+                d.ended = true
                 self.isPlaying = false
                 self.onFinish?()
             }
@@ -325,6 +401,7 @@ final class EffectPlayer {
                     d.queued -= 1
                     if d.nextFrame >= length && d.queued == 0 {
                         guard d === self.active else { return }
+                        d.ended = true
                         self.isPlaying = false
                         self.onFinish?()
                         return

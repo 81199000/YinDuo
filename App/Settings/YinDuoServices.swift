@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-// 音多自家服务：版本更新 / 用户数统计 / 通知 / 关于里的抖音。
+// 音多自家服务：版本更新 / 用户数统计 / 通知。关于页的分组内容在 YinDuoAboutContent.swift。
 // 统计不接任何 SDK：启动时用 UA「YinDuo-iOS/<版本>」读一次 dl.oneduo.app 上的软件源，
 // 后端 oneduo_usage.py 按这个路径 + UA 数每天的独立设备（同抖多、果多一套）。
 // 通知：跟抖多 / 果多 / 一键签共用 oneduo/notices.json（发布用 oneduo-release/notice.py，apps / versions 按 App 过滤）；
@@ -10,11 +10,20 @@ import UIKit
 // MARK: - 远端配置
 
 enum YinDuoRemote {
+    #if targetEnvironment(macCatalyst)
+    /// Mac 版单独发版，读自己的版本清单（格式同软件源），不跟 iOS 的版本号比。
+    static let sourceURL = URL(string: "https://dl.oneduo.app/yinduo/mac/latest.json")!
+    #else
     static let sourceURL = URL(string: "https://dl.oneduo.app/yinduo/yinduo.json")!
+    #endif
     static let noticeURL = URL(string: "https://dl.oneduo.app/oneduo/notices.json")!
     /// 在统一通知里的 App 名
     static let noticeApp = "yinduo"
+    #if targetEnvironment(macCatalyst)
+    static var userAgent: String { "YinDuo-Mac/\(YinDuoAbout.version)" }
+    #else
     static var userAgent: String { "YinDuo-iOS/\(YinDuoAbout.version)" }
+    #endif
 
     static func get(_ url: URL) async -> Data? {
         let cfg = URLSessionConfiguration.ephemeral
@@ -36,53 +45,16 @@ enum YinDuoAbout {
     static var appName: String { Bundle.main.infoDictionary?["CFBundleDisplayName"] as? String ?? "音多" }
     static var build: String { Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "0" }
 
-    /// 官方抖音号「無為」（抖音号 102071606）。
-    static let douyinName = "無為"
-    static let douyinID = "102071606"
-    static let douyinUID = "59242987601"
-    static let douyinSecUID = "MS4wLjABAAAAngpQC5c8sepqe-05JX9zV8agpTy34e9rOeLOLUGIWZQ"
-    static var douyinApp: URL { URL(string: "snssdk1128://user/profile/\(douyinUID)")! }
-    static var douyinWeb: URL { URL(string: "https://www.douyin.com/user/\(douyinSecUID)")! }
-
-    /// 一键去抖音：装了抖音直接拉起主页，没装打开网页版。
-    @MainActor static func openDouyin(_ link: URL? = nil) {
-        AppLog.write("ui 打开抖音 \(link?.absoluteString ?? "主页")")
-        let app = link ?? douyinApp
-        UIApplication.shared.open(app, options: [:]) { ok in
-            if !ok { UIApplication.shared.open(link?.scheme?.hasPrefix("http") == true ? link! : douyinWeb) }
-        }
-    }
-
-    /// 开源仓库与同系列 App（关于页「源码」「我们的其他 App」）。
+    /// 开源仓库（关于页「源码」）和官网。
     static let sourceURL = URL(string: "https://github.com/81199000/YinDuo")!
     static let siteURL = URL(string: "https://oneduo.app")!
 
-    struct OtherApp: Identifiable {
-        let id: String
-        let name: String
-        let blurb: String
-        /// Assets 里的图标名。
-        let icon: String
-        let url: URL
-    }
-
-    static let otherApps: [OtherApp] = [
-        OtherApp(id: "douduo", name: "抖多 DouDuo", blurb: "第三方抖音客户端", icon: "OtherApp-douduo",
-                 url: URL(string: "https://github.com/81199000/DouDuo")!),
-        OtherApp(id: "guoduo", name: "果多 GuoDuo", blurb: "红果短剧客户端", icon: "OtherApp-guoduo",
-                 url: URL(string: "https://github.com/81199000/GuoDuo")!),
-        OtherApp(id: "guoduo-tv", name: "果多 TV", blurb: "果多的电视 / 投影仪版", icon: "OtherApp-guoduo",
-                 url: URL(string: "https://github.com/81199000/GuoDuo-TV")!),
-        OtherApp(id: "oneduo", name: "一键签 OneDuo", blurb: "电脑装机工具，免费签名、自动续签", icon: "OtherApp-oneduo",
-                 url: URL(string: "https://github.com/81199000/OneDuo")!),
-    ]
-
-    /// 通知 / 关于里的链接：douyin 开头的走抖音（拉不起退网页），其它直接打开。
+    /// 通知 / 关于里的链接：抖音链接拉不起就开官网，其它直接打开。
     @MainActor static func open(_ url: URL) {
         let host = url.host ?? ""
         if url.scheme == "snssdk1128" || host.hasSuffix("douyin.com") || host.hasSuffix("iesdouyin.com") {
-            UIApplication.shared.open(url.scheme == "snssdk1128" ? url : url, options: [:]) { ok in
-                if !ok { UIApplication.shared.open(douyinWeb) }
+            UIApplication.shared.open(url, options: [:]) { ok in
+                if !ok { UIApplication.shared.open(siteURL) }
             }
         } else {
             UIApplication.shared.open(url)

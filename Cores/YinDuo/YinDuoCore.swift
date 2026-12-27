@@ -142,6 +142,42 @@ final class YinDuoCore: MusicCore {
     var canFeed: Bool { agg.isActive("qishui") }
     var defaultScene: CoreFeedScene? { CoreFeedScene(YDQishui.defaultScene) }
 
+    /// 默认推荐一轮只有十几首：用完接「新鲜」「熟悉」。用户自己挑的场景不串味，只重开它自己。
+    func feedAlternates(_ scene: CoreFeedScene) async -> [CoreFeedScene] {
+        guard scene.id == YDQishui.defaultScene.id, let all = try? await YDQishui.shared.scenes() else { return [scene] }
+        return ["fresh", "familiar"].compactMap { id in all.first { $0.id == id }.map { CoreFeedScene($0) } } + [scene]
+    }
+
+    /// 融合推荐：第 0 批 = 融合日推 + 新歌热播，之后每批一张：推荐歌单 → 电台 → 榜单（今天页同一份数据）。
+    /// 只登了汽水时没有推荐歌单，靠电台和榜单接。
+    /// 用户自己挑的场景不垫。
+    func feedFiller(_ scene: CoreFeedScene, turn: Int) async -> [CoreSong]? {
+        guard scene.id == YDQishui.defaultScene.id else { return nil }
+        let today = YDAggToday.shared
+        func sources() -> [YDAggList] {
+            today.fusionPlaylists + today.blocks.flatMap { $0.shelves.filter { $0.id.hasSuffix(":radios") }.flatMap(\.lists) } + today.blocks.flatMap(\.charts)
+        }
+        if sources().isEmpty { await today.load(force: false) }
+        let songs: [CoreSong]
+        if turn == 0 {
+            songs = (today.mergedDaily + today.fusionSongs).map(CoreSong.init)
+        } else {
+            let lists = sources()
+            guard lists.indices.contains(turn - 1) else { return nil }
+            songs = ((try? await today.songs(of: lists[turn - 1])) ?? []).map(CoreSong.init)
+        }
+        return songs.filter { blockedNote($0) == nil }
+    }
+
+    /// 没登汽水时点播放：融合日推 + 新歌热播
+    func idleSongs() async -> [CoreSong] {
+        guard !agg.platforms.isEmpty else { return [] }
+        let today = YDAggToday.shared
+        if today.mergedDaily.isEmpty { await today.load(force: false) }
+        return (today.mergedDaily + today.fusionSongs).map(CoreSong.init).filter { blockedNote($0) == nil }
+    }
+    var idleEmptyNote: String { agg.platforms.isEmpty ? "请先登录音乐平台" : "推荐没拉到，请重试" }
+
     func startFeed(_ scene: CoreFeedScene) -> CoreFeedCursor? {
         guard let s = scene.yd else { return nil }
         let c = YDQishui.shared.startFeed(s)

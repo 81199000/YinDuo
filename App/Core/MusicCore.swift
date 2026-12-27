@@ -88,6 +88,13 @@ protocol MusicCore: AnyObject {
     var canFeed: Bool { get }
     var defaultScene: CoreFeedScene? { get }
     func startFeed(_ scene: CoreFeedScene) -> CoreFeedCursor?
+    /// 这个场景给不出新歌时轮着接的场景（最后一个是它自己）。
+    func feedAlternates(_ scene: CoreFeedScene) async -> [CoreFeedScene]
+    /// 推荐流暂时没新歌时垫上的第 turn 批歌；nil = 没有更多批了。
+    func feedFiller(_ scene: CoreFeedScene, turn: Int) async -> [CoreSong]?
+    /// 队列空着点播放、又开不了推荐流时放的歌；空 = 没有，提示 idleEmptyNote
+    func idleSongs() async -> [CoreSong]
+    var idleEmptyNote: String { get }
     func nextFeed(_ cursor: CoreFeedCursor, excluding trackIDs: Set<String>) async throws -> (songs: [CoreSong], cursor: CoreFeedCursor)
     /// 推荐流因平台退出停了的说明。
     var feedStoppedNote: String { get }

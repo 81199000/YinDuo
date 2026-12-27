@@ -144,11 +144,18 @@ final class PanelGestureCoordinator: NSObject, UIGestureRecognizerDelegate {
         host = nil
     }
 
+    /// 面板被外层缩放了多少倍（没缩放 = 1）。
+    private var zoom: CGFloat {
+        guard let probe, let host, probe.bounds.width > 1 else { return 1 }
+        let k = probe.convert(probe.bounds, to: host).width / probe.bounds.width
+        return k > 0.01 ? k : 1
+    }
+
     /// 面板在宿主里的矩形（含上方把手那条）。
     private var panelRect: CGRect? {
         guard let probe, let host, probe.window != nil else { return nil }
         var r = probe.convert(probe.bounds, to: host)
-        let extra = config?.topExtra ?? 0
+        let extra = (config?.topExtra ?? 0) * zoom
         r.origin.y -= extra
         r.size.height += extra
         return r
@@ -187,7 +194,10 @@ final class PanelGestureCoordinator: NSObject, UIGestureRecognizerDelegate {
 
     @objc private func handle(_ p: UIPanGestureRecognizer) {
         guard let c = config, let host else { return }
-        let t = p.translation(in: host), v = p.velocity(in: host)
+        // 面板可能被整体缩放（Mac）：换算成面板自己的尺寸
+        let k = zoom
+        let rt = p.translation(in: host), rv = p.velocity(in: host)
+        let t = CGPoint(x: rt.x / k, y: rt.y / k), v = CGPoint(x: rv.x / k, y: rv.y / k)
         switch p.state {
         case .began:
             if mode == .watch { c.onScroll?() }   // 手指落在列表上开滑 → 面板自动撑高一档

@@ -3,22 +3,6 @@ import CoreImage.CIFilterBuiltins
 import SwiftUI
 import WebKit
 
-/// 汽水音乐安全验证（新号扫码后可能出现的滑块 / 短信），挂在根视图上。
-struct QishuiVerificationSheet: ViewModifier {
-    @ObservedObject private var qishui = YDQishui.shared
-    func body(content: Content) -> some View {
-        content.sheet(isPresented: Binding(get: { qishui.verificationView != nil }, set: { if !$0 { qishui.cancelVerification() } })) {
-            if let web = qishui.verificationView {
-                VStack(spacing: 12) {
-                    Text("汽水音乐安全验证").font(.headline).padding(.top)
-                    WebHost(webView: web)
-                    Button("取消验证") { qishui.cancelVerification() }.padding(.bottom)
-                }
-            }
-        }
-    }
-}
-
 // MARK: - 扫码登录
 
 /// 汽水登录入口：「扫码 / 手机号」两种。手机号走 YDQishui.sendSmsCode / smsLogin（passport 签名通道）。

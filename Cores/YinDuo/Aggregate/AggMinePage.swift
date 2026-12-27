@@ -223,8 +223,10 @@ struct AggMinePage: View {
             SectionHeader(title: "音乐平台", action: "排序") { showOrder = true }
             VStack(spacing: 0) {
                 accountsHeader
+                #if !targetEnvironment(macCatalyst)
                 Divider().overlay(.white.opacity(0.1)).padding(.leading, 16)
                 LanLoginEntryRow()
+                #endif
                 if accountsShown {
                     Divider().overlay(.white.opacity(0.1)).padding(.leading, 16)
                     ForEach(core.order, id: \.self) { p in

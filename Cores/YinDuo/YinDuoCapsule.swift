@@ -68,6 +68,27 @@ struct CommentsSheet: View {
     }
 }
 
+/// 右胶囊一排键（手机三个、Mac 四个）：按各键实际宽度排，间隙全部相等，两头对齐进度条。
+private struct CapsuleActionsRow: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let s = subviews.map { $0.sizeThatFits(.unspecified) }
+        return CGSize(width: proposal.width ?? s.map(\.width).reduce(0, +), height: s.map(\.height).max() ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let s = subviews.map { $0.sizeThatFits(.unspecified) }
+        let gap = max(0, (bounds.width - s.map(\.width).reduce(0, +)) / CGFloat(max(1, s.count - 1)))
+        if ProcessInfo.processInfo.environment["YD_ACTIONS_LOG"] == "1" {
+            NSLog("actions-row w=%.1f gap=%.1f each=%@", bounds.width, gap, s.map { String(format: "%.1f", $0.width) }.joined(separator: ","))
+        }
+        var x = bounds.minX
+        for (v, size) in zip(subviews, s) {
+            v.place(at: CGPoint(x: x, y: bounds.midY), anchor: .leading, proposal: .unspecified)
+            x += size.width + gap
+        }
+    }
+}
+
 /// 右胶囊进度条下面那一行：收藏 / 评论 / 分享（替掉原来的进度时间）。
 /// 点心 = 所有已登录平台一起收藏（没这首的自动跳过）；长按心 = 选只在某一家收藏。
 struct CapsuleActions: View {
@@ -77,8 +98,8 @@ struct CapsuleActions: View {
 
     var body: some View {
         let info = player.info
-        // 固定排法（各机型一样，按直板机最窄那档定间距）：收藏、评论各占固定一格靠左，下载贴右（跟进度条右端对齐）
-        HStack(spacing: 0) {
+        // 等间隙排开，两头对齐进度条
+        CapsuleActionsRow {
             Menu {
                 Section("只在一家收藏") {
                     ForEach(platforms, id: \.self) { p in
@@ -101,11 +122,14 @@ struct CapsuleActions: View {
                 item("text.bubble", tint: .white, n: info?.commentCount)
             }
             .buttonStyle(.plain).accessibilityLabel("评论")
-            Spacer(minLength: 0)
             if let song = player.current {
                 CapsuleDownload(song: song.yd, cell: { a, b, c in item(a, tint: b, n: c) }, player: player)
                     .tourTarget(.download)
             }
+            #if targetEnvironment(macCatalyst)
+            // Mac 没有机身音量键：下载右边加音量键（点开滑杆，指着它上下滑 / 滚轮 / 按住拖直接调）
+            CapsuleVolume(player: player)
+            #endif
         }
     }
 
@@ -115,7 +139,7 @@ struct CapsuleActions: View {
 
     /// 收藏 / 评论每格固定宽：图标 24 + 3 + 「99w+」约 32（直板机放得下三键的最小间距）
     static let slotW: CGFloat = 59
-    static let iconW: CGFloat = 24
+    static let iconW: CGFloat = 22   // 外框贴着图形，看上去的间隙才相等
 
     /// 胶囊上的数字封顶 99w+
     static func cap(_ n: Int) -> String {
@@ -137,14 +161,15 @@ struct CapsuleActions: View {
                     .lineLimit(1).fixedSize()
             }
         }
+        .fixedSize(horizontal: true, vertical: false)   // 格子只占实际内容宽，间隙才真的相等
         // 有数字的格子最宽 slotW、窄屏按实际内容收缩；下载键始终保住整个图标宽，不被行右缘裁掉
         .frame(minWidth: counted ? 0 : CapsuleActions.iconW, maxWidth: counted ? CapsuleActions.slotW : CapsuleActions.iconW,
                minHeight: DockTrackLayout.lineRow, maxHeight: DockTrackLayout.lineRow, alignment: .leading)
         .layoutPriority(counted ? 0 : 1)
         // 可点范围往上伸满胶囊上沿那段空白（拉条已挪到胶囊外），往下不动（下面是进度条）
-        .padding(.top, 16)
+        .padding(.top, 16).padding(.horizontal, 10)   // 左右也各伸 10，图标窄也好点
         .contentShape(Rectangle())
-        .padding(.top, -16)
+        .padding(.top, -16).padding(.horizontal, -10)
     }
 }
 
@@ -284,3 +309,88 @@ private struct CapsuleDownload<Cell: View>: View {
             .accessibilityAction(named: "批量下载") { SongMenuCenter.shared.present(song, fromDock: true, download: true) }
     }
 }
+
+#if targetEnvironment(macCatalyst)
+/// Mac 胶囊上的音量键：点 = 弹出音量滑杆（含静音）；图标上双指上下滑 / 滚轮 = 直接调大调小。
+/// 调的是音多自己的播放音量（SongPlayer.volume），不动系统音量，下次打开记住。
+private struct CapsuleVolume: View {
+    @ObservedObject var player: SongPlayer
+    @State private var open = false
+    @State private var dragFrom: Float?
+
+    var body: some View {
+        Image(systemName: CapsuleVolume.icon(player.volume))
+            .font(.system(size: 20, weight: .semibold))
+            .foregroundStyle(player.volume < 0.001 ? Color.orange : Color.white)
+            .contentTransition(.symbolEffect(.replace))
+            .frame(width: 30, height: DockTrackLayout.lineRow, alignment: .center)
+            .padding(.top, 16)
+            .contentShape(Rectangle())
+            .padding(.top, -16)
+            .onTapGesture { open.toggle() }
+            // 指着它滚动由胶囊那层分流过来（见 MacVolumeKey）；这里管按住上下拖
+            .highPriorityGesture(DragGesture(minimumDistance: 4, coordinateSpace: .global)
+                .onChanged { v in
+                    if dragFrom == nil { dragFrom = player.volume; MacVolumeKey.pressing = true }
+                    player.volume = MacVolumeKey.volume(from: dragFrom ?? player.volume, dy: v.translation.height)
+                }
+                .onEnded { _ in
+                    dragFrom = nil
+                    MacVolumeKey.log("drag volume=\(player.volume)")
+                    DispatchQueue.main.async { MacVolumeKey.pressing = false }
+                })
+            .background {
+                GeometryReader { g in
+                    let f = g.frame(in: .global)
+                    let hit = CGRect(x: f.minX - 6, y: f.minY - 16, width: f.width + 12, height: f.height + 20)
+                    Color.clear
+                        .onAppear { MacVolumeKey.frame = hit }
+                        .onChange(of: hit) { _, v in MacVolumeKey.frame = v }
+                }
+            }
+            .popover(isPresented: $open, arrowEdge: .top) {
+                CapsuleVolumePanel(player: player)
+            }
+            .help("音量 \(Int((player.volume * 100).rounded()))%")
+            .accessibilityElement(children: .ignore)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel("音量")
+            .accessibilityValue("\(Int((player.volume * 100).rounded()))%")
+            .accessibilityAdjustableAction { dir in
+                switch dir {
+                case .increment: player.volume += 0.1
+                case .decrement: player.volume -= 0.1
+                @unknown default: break
+                }
+            }
+    }
+
+    static func icon(_ v: Float) -> String {
+        v < 0.001 ? "speaker.slash.fill" : v < 0.34 ? "speaker.wave.1.fill" : v < 0.67 ? "speaker.wave.2.fill" : "speaker.wave.3.fill"
+    }
+}
+
+private struct CapsuleVolumePanel: View {
+    @ObservedObject var player: SongPlayer
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Button { player.toggleMute() } label: {
+                Image(systemName: CapsuleVolume.icon(player.volume))
+                    .font(.system(size: 17, weight: .semibold))
+                    .frame(width: 24)
+                    .contentTransition(.symbolEffect(.replace))
+            }
+            .buttonStyle(.plain)
+            .help(player.volume < 0.001 ? "取消静音" : "静音")
+            Slider(value: Binding(get: { Double(player.volume) }, set: { player.volume = Float($0) }), in: 0...1)
+                .frame(width: 200)
+            Text("\(Int((player.volume * 100).rounded()))%")
+                .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                .frame(width: 40, alignment: .trailing)
+        }
+        .padding(.horizontal, 16).padding(.vertical, 12)
+        .presentationCompactAdaptation(.popover)
+    }
+}
+#endif

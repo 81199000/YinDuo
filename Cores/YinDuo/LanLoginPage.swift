@@ -90,7 +90,6 @@ struct LanLoginPage: View {
             }
         }
         .preferredColorScheme(.dark)
-        .modifier(QishuiVerificationSheet())   // 汽水短信 / 扫码遇到 2046 时官方验证组件在这里弹
         .onAppear {
             idleBefore = UIApplication.shared.isIdleTimerDisabled
             UIApplication.shared.isIdleTimerDisabled = true

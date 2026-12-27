@@ -91,7 +91,17 @@ struct SongMenuOverlay: View {
                     guard SongMenuDebug.mode != nil else { return }
                     for _ in 0..<30 {
                         try? await Task.sleep(for: .seconds(1))
-                        if let s = player.current { center.present(s.yd, fromDock: true); return }
+                        guard let s = player.current else { continue }
+                        // 自测：YD_OFF_TEST=15 直接开 15 分钟定时（配 YD_TIMER_SPEED），记下淡出和停止
+                        if let c = Int(ProcessInfo.processInfo.environment["YD_OFF_TEST"] ?? "").flatMap(SleepTimerChoice.init(rawValue:)) {
+                            while !player.isPlaying { try? await Task.sleep(for: .seconds(1)) }
+                            OffTimer.shared.set(c, player: player)
+                            for i in 0..<22 {
+                                NSLog("off-timer %ds 在放=%d 音量系数=%.2f 剩=%d 开着=%d", i, player.isPlaying ? 1 : 0, player.fadeGain, OffTimer.shared.remainingMinutes ?? -1, OffTimer.shared.active ? 1 : 0)
+                                try? await Task.sleep(for: .seconds(1))
+                            }
+                        }
+                        center.present(s.yd, fromDock: true); return
                     }
                 }
             if let song = center.song {
@@ -122,7 +132,7 @@ struct SongMenuOverlay: View {
     }
 }
 
-private enum SongMenuPage: Equatable { case main, playlists, create, artists, upNext, download }
+private enum SongMenuPage: Equatable { case main, playlists, create, artists, upNext, download, timer }
 
 /// 「接下来播放」列表的纯规则（scripts/test-queue-menu.sh 抽出来单测）
 enum SongMenuUpNext {
@@ -145,7 +155,7 @@ private struct SongMenuCard: View {
     @ObservedObject private var core = YDAggCore.shared
     @ObservedObject private var dl = YDDownload.shared
     @State private var page: SongMenuPage = SongMenuCenter.shared.downloadPage ? .download
-        : SongMenuDebug.mode == "add" ? .playlists : SongMenuDebug.mode == "create" ? .create : .main
+        : SongMenuDebug.mode == "timer" ? .timer : SongMenuDebug.mode == "add" ? .playlists : SongMenuDebug.mode == "create" ? .create : .main
     @State private var picked: Set<String> = []
     @State private var busy: String?
     @State private var error: String?
@@ -164,6 +174,7 @@ private struct SongMenuCard: View {
                 case .create: createPage
                 case .artists: artistsPage
                 case .upNext: upNextPage
+                case .timer: timerPage
                 case .download: downloadPage
                 }
             }
@@ -219,6 +230,7 @@ private struct SongMenuCard: View {
         case .create: "新建歌单"
         case .artists: "去歌手页"
         case .upNext: "接下来播放"
+        case .timer: "定时关闭"
         case .download: "下载"
         }
     }
@@ -232,6 +244,7 @@ private struct SongMenuCard: View {
             if fromDock {
                 // 底栏滚筒长按：顶上一排切播放方式（单曲循环 / 随机 / 顺序）
                 playModeBar
+                item("定时关闭", icon: "moon.zzz", note: OffTimer.shared.statusText, chevron: true, id: "songMenuTimer") { page = .timer }
             } else {
                 item("下一首播放", icon: "text.line.first.and.arrowtriangle.forward",
                      note: isCurrent ? "正在放的就是这首；在列表里长按别的歌用这项" : nil, id: "songMenuNext") {
@@ -437,6 +450,45 @@ private struct SongMenuCard: View {
         }
         if case .searching = state { return "正在查\(core.name(newPlatform))有没有这首…" }
         return "\(state.reason ?? "这家没有这首")：只能建个空歌单"
+    }
+
+    // MARK: 定时关闭
+
+    private var timerPage: some View {
+        let off = OffTimer.shared
+        return VStack(spacing: 8) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
+                ForEach(SleepTimerChoice.allCases.filter { $0 != .none }) { c in
+                    timerKey(c.name, on: off.choice == c) {
+                        off.set(c, player: player)
+                        SongMenuCenter.shared.say(c == .endOfSong ? "放完这首就停" : "\(c.name)后停止播放")
+                        SongMenuCenter.shared.dismiss()
+                    }
+                    .accessibilityIdentifier("songMenuTimer.\(c.rawValue)")
+                }
+            }
+            if off.active {
+                timerKey("取消定时（\(off.statusText)）", on: false) {
+                    off.set(.none, player: player)
+                    SongMenuCenter.shared.say("已取消定时关闭")
+                    SongMenuCenter.shared.dismiss()
+                }
+                .accessibilityIdentifier("songMenuTimer.cancel")
+            }
+        }
+        .padding(14)
+    }
+
+    private func timerKey(_ text: String, on: Bool, action: @escaping () -> Void) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        return Button(action: action) {
+            Text(text).font(.system(size: 14, weight: on ? .bold : .medium)).monospacedDigit()
+                .frame(maxWidth: .infinity).frame(height: 46)
+                .background(shape.fill(.white.opacity(on ? 0.2 : 0.06)))
+                .overlay(shape.strokeBorder(.white.opacity(on ? 0.3 : 0.08), lineWidth: 0.8))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: 接下来播放

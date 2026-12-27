@@ -349,9 +349,11 @@ struct CoverSinkDriver: View {
                                  screenRadius: LidGeometry.systemCorner)
         let corner = LidGeometry.systemCorner
         // 直板机竖屏胶囊上移 18（同 MusicDock.liftUp）
-        let dockTop = size.height - max(6, corner - 41) - 82 - (DeviceForm.candybar && size.height > size.width ? 18 : 0)
+        let dockTop = size.height - max(6, corner - 41) - 82 * DockScale.factor(size) - (DeviceForm.candybar && size.height > size.width ? 18 : 0)
         let a = align
-        let cw = CoverResidentLayout.captionWidth(screenW: size.width)
+        // Mac：水底专辑和歌名跟胶囊同一个比例缩放——先按 size / k 排版，再整体乘回 k（手机 / iPad k = 1）
+        let k = DockScale.factor(size)
+        let cw = CoverResidentLayout.captionWidth(screenW: size.width / k)
         let pick: (id: String, url: URL, title: String, artist: String)? = nil
         let cap = enabled && (!fold || foldFlow)
             ? CoverSink.shared.caption(title: pick?.title ?? player.title, artist: pick?.artist ?? player.artist,
@@ -359,21 +361,23 @@ struct CoverSinkDriver: View {
             : nil
         let hasSong = player.current != nil && player.cover != nil
         let l = fold && foldFlow
-            ? CoverResidentLayout.foldPond(hasSong: hasSong, enabled: enabled, pond: pond,
-                                           dockTop: dockTop, captionH: cap?.size.height ?? 0, align: a)
+            ? CoverResidentLayout.foldPond(hasSong: hasSong, enabled: enabled, pond: pond.divided(by: k),
+                                           dockTop: dockTop / k, captionH: cap?.size.height ?? 0, align: a)
             : CoverResidentLayout.make(hasSong: hasSong, enabled: enabled,
-                                       fold: fold, lidOpen: lidOpen, screenW: size.width, detailSide: geo.detailH,
-                                       peekBottom: closed.peekH, openBottom: geo.openH, dockTop: dockTop,
+                                       fold: fold, lidOpen: lidOpen, screenW: size.width / k, detailSide: geo.detailH / k,
+                                       peekBottom: closed.peekH / k, openBottom: geo.openH / k, dockTop: dockTop / k,
                                        captionH: cap?.size.height ?? 0, align: a,
                                        // Duo 内屏近方形：横屏水底专辑跟竖屏同一套摆法（左上、歌名在下）；外屏 / 直板机窄横屏才走横屏排法
                                        landscape: size.width > size.height
                                            && !(DeviceForm.foldable && size.width / max(1, size.height) < 1.45),
-                                       sideInset: LidGeometry.systemSides.left,
+                                       sideInset: LidGeometry.systemSides.left / k,
                                        bigScreen: UIDevice.current.userInterfaceIdiom == .pad)
         var capRect = l.caption
         if let cap { capRect.size = cap.size }
+        capRect = capRect.multiplied(by: k)
+        let cover = l.cover.multiplied(by: k)
         let boxURL: URL? = nil
-        return CoverSink.Target(url: pick?.url ?? boxURL ?? player.cover, rect: l.cover.offsetBy(dx: -pond.minX, dy: -pond.minY), shown: l.shown,
+        return CoverSink.Target(url: pick?.url ?? boxURL ?? player.cover, rect: cover.offsetBy(dx: -pond.minX, dy: -pond.minY), shown: l.shown,
                                 caption: cap, captionRect: capRect.offsetBy(dx: -pond.minX, dy: -pond.minY),
                                 captionShown: l.captionShown)
     }

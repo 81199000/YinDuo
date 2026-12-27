@@ -326,12 +326,28 @@ final class FoldFlowMode: ObservableObject {
         hush = FoldFlowLayout.mirror && FoldFlowLayout.stage ? LidDropHush() : h
         cursor = player.queue.isEmpty ? 0 : player.index
         withAnimation(Self.spring) { phase = .browsing }
+        player.browseAhead(from: cursor)
         touch()
+        debugWalk()
     }
 
     func move(by step: Int, count: Int) {
         cursor = FoldFlowModeRules.moveCursor(cursor, by: step, count: count)
+        player?.browseAhead(from: cursor)
         touch()
+    }
+
+    /// YD_SHELF_WALK=1：自动一张张往后翻，日志里看队列有没有提前续上
+    private func debugWalk() {
+        guard ProcessInfo.processInfo.environment["YD_SHELF_WALK"] == "1" else { return }
+        Task { @MainActor [weak self] in
+            for _ in 0..<25 {
+                try? await Task.sleep(for: .seconds(1))
+                guard let self, self.browsing, let p = self.player else { return }
+                self.move(by: 1, count: p.queue.count)
+                NSLog("shelf-walk cursor=%d count=%d playing=%d", self.cursor, p.queue.count, p.index)
+            }
+        }
     }
 
     /// 有操作：重新计时 6 秒

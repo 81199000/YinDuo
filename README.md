@@ -1,22 +1,12 @@
-<p align="center">
-  <img src="docs/brand/app-icon.png" width="128" alt="音多图标">
-</p>
+<p align="center"><img src="docs/brand/app-icon.png" width="112" alt="音多 · 音乐本无门户图标"></p>
 
 <h1 align="center">音多 · 音乐本无门户</h1>
 
-<p align="center">多个音乐平台聚合在一个 App 里（目前支持汽水 · 网易云 · QQ · 酷狗 · 波点，还会继续增加），歌词落进一池会游的金鱼。原生 SwiftUI + Metal，开源免费，非官方。</p>
+<p align="center">汽水、网易云、QQ、酷狗、波点，一个 App 里搜、听、下载，歌词落进一池会游的鱼。<br>原生 SwiftUI + Metal，开源免费，非官方。</p>
 
-> ⭐ **点个 Star，再关注 [@81199000](https://github.com/81199000)，避免走失。** 官网 **[oneduo.app](https://oneduo.app)** 是长期固定入口，以后仓库再搬家也能从官网找到。
+<p align="center"><a href="https://oneduo.app/mac"><b>下载 Mac 版</b></a> · <a href="#下载安装"><b>装到 iPhone</b></a> · <a href="https://github.com/81199000/YinDuo-Android"><b>安卓版</b></a></p>
 
-## 同系列项目
-
-- **[YinDuo 音多](https://github.com/81199000/YinDuo)**（本项目）：多平台音乐聚合播放器，鱼池动画 + 歌词盖板，搜索、日推、歌单、下载都在一处。
-- **[DouDuo](https://github.com/81199000/DouDuo)**：第三方抖音客户端，原生 SwiftUI，适配折叠屏内屏 / iPad，推荐、评论、私信、直播都能用。
-- **[GuoDuo](https://github.com/81199000/GuoDuo)**：红果短剧第三方客户端，原生播放，适配折叠屏 / iPad，和 GuoDuo TV 联动。
-- **[GuoDuo 安卓版](https://github.com/81199000/GuoDuo-Android)**：GuoDuo 的安卓手机版，一个安装包适配直板机 / 折叠屏 / 平板，能投到 GuoDuo TV 接着看。
-- **[GuoDuo TV](https://github.com/81199000/GuoDuo-TV)**：GuoDuo 的安卓电视 / 投影仪版：遥控器刷剧，手机扫码当遥控器，和手机版互相接着看。
-- **[一键签 OneDuo](https://github.com/81199000/OneDuo)**：Windows / Mac 装机工具，用自己的 Apple ID 免费把上面这些 App 签名装到手机，到期自动续签、有新版自动更新。
-- 官网 **[oneduo.app](https://oneduo.app)**：所有项目的统一下载入口。
+<p align="center"><a href="https://github.com/81199000/YinDuo/releases"><img src="https://img.shields.io/github/v/release/81199000/YinDuo?label=%E7%89%88%E6%9C%AC" alt="最新版本"></a> <a href="LICENSE"><img src="https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF-AGPL--3.0-blue" alt="许可 AGPL-3.0"></a></p>
 
 <p align="center">
   <img src="docs/screenshots/pond.jpg" width="32%" alt="展开：歌词逐字落进鱼池">
@@ -24,14 +14,16 @@
   <img src="docs/screenshots/today.jpg" width="32%" alt="今天：各平台每日推荐融合">
 </p>
 
-<p align="center">
-  <img src="docs/assets/goldfish/ryukin_white.png" width="24%" alt="琉金">
-  <img src="docs/assets/goldfish/tancho_white.png" width="24%" alt="丹顶">
-  <img src="docs/assets/goldfish/butterfly_white.png" width="24%" alt="蝶尾">
-  <img src="docs/assets/goldfish/bubbleeye_white.png" width="24%" alt="水泡眼">
-</p>
-
 ## 功能
+
+- **一次搜所有平台**：融合日推、歌单、排行榜、关注的歌手都在一处
+- **自动挑音质**：同一首歌问遍已登录的平台，取最高可播的一档，也能手动换源
+- **鱼池**：水面跟着音乐起伏，鱼会吃落下来的歌词
+- **听得舒服**：均衡器、切歌过渡、睡眠定时、省电的听歌模式
+- **扫码登录**：用官方二维码登录，账号凭证只存在本机
+
+<details>
+<summary><b>完整功能列表</b></summary>
 
 **多平台聚合**（底栏上拉展开面板：今天 / 搜索 / 歌手 / 我的 / 设置）
 - **今天**：各家每日推荐交错去重的融合日推、歌单与电台货架混排，最下面是歌单广场和排行榜。
@@ -61,6 +53,53 @@
 
 **登录**
 - 浏览器登录：手机开一个局域网网页，在电脑浏览器里打开地址，各家官方二维码直接在电脑上显示，用对应 App 扫码即可。账号凭证只存在手机本机。
+
+</details>
+
+<details>
+<summary><b>池子里的鱼</b></summary>
+
+<p align="center">
+  <img src="docs/assets/goldfish/ryukin_white.png" width="24%" alt="琉金">
+  <img src="docs/assets/goldfish/tancho_white.png" width="24%" alt="丹顶">
+  <img src="docs/assets/goldfish/butterfly_white.png" width="24%" alt="蝶尾">
+  <img src="docs/assets/goldfish/bubbleeye_white.png" width="24%" alt="水泡眼">
+</p>
+
+</details>
+
+## 下载安装
+
+**Mac**（macOS 14 以上，Apple 芯片和 Intel 通用）
+
+1. [下载 Mac 版](https://oneduo.app/mac)，解压
+2. 把「音多」拖进「应用程序」，双击打开。已通过苹果公证
+
+Mac 版和 iPhone 版同一套界面，另外带菜单栏播放控制和桌面小组件。
+
+**iPhone**（iOS 17 以上）
+
+安装包没有签名，两种装法：
+
+- **有电脑**：用 [一键签](https://oneduo.app/#oneduo)，免费，到期自动续签
+- **有证书**：在全能签、轻松签、ESign 里添加软件源 `https://dl.oneduo.app/source.json`
+
+**安卓**：见 [音多安卓版](https://github.com/81199000/YinDuo-Android)，目前需要自己构建。
+
+## 同系列项目
+
+| 项目 | 说明 | 平台 |
+| --- | --- | --- |
+| [一键签](https://github.com/81199000/OneDuo) | 把 App 免费装到 iPhone / iPad，到期自动续签 | Windows / Mac |
+| [抖多](https://github.com/81199000/DouDuo) | 第三方抖音客户端 | iPhone / iPad |
+| [抖多 TV](https://github.com/81199000/DouDuo-TV) | 用遥控器刷抖音 | 安卓电视 / 盒子 |
+| [果多](https://github.com/81199000/GuoDuo) | 红果短剧第三方客户端 | iPhone / iPad |
+| [果多安卓版](https://github.com/81199000/GuoDuo-Android) | 红果短剧第三方客户端 | 安卓手机 / 折叠屏 / 平板 |
+| [果多 TV](https://github.com/81199000/GuoDuo-TV) | 用遥控器看红果短剧 | 安卓电视 / 盒子 / 投影仪 |
+| **音多**（本项目） | 多平台音乐聚合播放器 | iPhone / Mac |
+| [音多安卓版](https://github.com/81199000/YinDuo-Android) | 多平台音乐聚合播放器，目前需要自己构建 | 安卓手机 / 折叠屏 |
+
+所有安装包都在官网 **[oneduo.app](https://oneduo.app)**，这是长期固定入口。觉得好用，欢迎点个 Star。
 
 ## 构建
 

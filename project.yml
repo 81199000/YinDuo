@@ -27,6 +27,15 @@ targets:
       - target: YinDuoLive
         embed: true
         platformFilter: iOS   # Mac Catalyst 没有灵动岛，不嵌这个扩展
+      - target: YinDuoMacBridge   # Mac 版的 AppKit 插件：关窗口后台继续放 + 菜单栏播放控制
+        platformFilter: macOS
+        embed: true
+        codeSign: true
+        copy:
+          destination: plugins
+      - target: YinDuoMacWidget   # Mac 桌面小组件（正在播放 + 播放控制）
+        platformFilter: macOS
+        embed: true
       - package: PondKit
       - package: Coda
         product: CodaCore
@@ -35,6 +44,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: me.rrmm.yinduo
         CODE_SIGN_ENTITLEMENTS: App/YinDuo.entitlements   # Mac 上的钥匙串必须有 keychain-access-groups，否则存凭证报 -34018
+        "CODE_SIGN_ENTITLEMENTS[sdk=macosx*]": App/YinDuoMac.entitlements   # Mac 版多一个 App Group：和桌面小组件共享正在播放
         SUPPORTS_MACCATALYST: YES
         DERIVE_MACCATALYST_PRODUCT_BUNDLE_IDENTIFIER: NO
         ENABLE_USER_SCRIPT_SANDBOXING: NO
@@ -71,6 +81,45 @@ targets:
         NSSupportsLiveActivities: true
         NSLocalNetworkUsageDescription: 让电脑浏览器连上这台手机，在浏览器里显示各音乐平台的登录二维码
         NSBonjourServices: [_yinduo-login._tcp]
+  YinDuoMacBridge:
+    type: bundle
+    platform: macOS
+    deploymentTarget: "14.0"
+    sources: [MacBridge]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: me.rrmm.yinduo.macbridge
+        PRODUCT_NAME: YinDuoMacBridge
+        SWIFT_VERSION: "5.0"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_NSPrincipalClass: YDMacBridge
+        DEVELOPMENT_TEAM: ""
+        CODE_SIGN_STYLE: Automatic
+        SKIP_INSTALL: YES
+  # 音多 Mac 桌面小组件（只随 Mac 版走；按钮意图定义在 Shared/YDWidgetShared.swift，App 进程执行）
+  YinDuoMacWidget:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: MacWidget
+        excludes: ["Info.plist", "*.entitlements"]
+      - Shared/YDWidgetShared.swift
+    settings:
+      groups: [appVersion]
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: me.rrmm.yinduo.widget
+        SUPPORTS_MACCATALYST: YES
+        DERIVE_MACCATALYST_PRODUCT_BUNDLE_IDENTIFIER: NO
+        TARGETED_DEVICE_FAMILY: "1,2"
+        "TARGETED_DEVICE_FAMILY[sdk=macosx*]": "6"
+        CODE_SIGN_ENTITLEMENTS: MacWidget/YinDuoWidget.entitlements
+        DEVELOPMENT_TEAM: ""
+        CODE_SIGN_STYLE: Automatic
+        SWIFT_VERSION: "5.0"
+        INFOPLIST_FILE: MacWidget/Info.plist
+        SKIP_INSTALL: YES
+  # 灵动岛 / 锁屏实时活动（正在播放）
   YinDuoLive:
     type: app-extension
     platform: iOS

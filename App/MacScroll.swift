@@ -11,6 +11,8 @@ struct MacScrollInput: UIViewRepresentable {
     var onChange: (CGSize) -> Void
     var onEnd: (CGSize) -> Void
     var onBegin: () -> Void = {}
+    /// 起手时鼠标在窗口里的位置
+    var onBeginAt: (CGPoint) -> Void = { _ in }
 
     func makeUIView(context: Context) -> UIView {
         let v = PassView()
@@ -48,7 +50,7 @@ struct MacScrollInput: UIViewRepresentable {
         @objc func pan(_ g: UIPanGestureRecognizer) {
             switch g.state {
             case .began:
-                total = .zero; active = true; parent.onBegin()
+                total = .zero; active = true; parent.onBegin(); parent.onBeginAt(g.location(in: nil))
             case .changed:
                 let t = g.translation(in: g.view)
                 total = CGSize(width: t.x, height: t.y)
@@ -72,11 +74,26 @@ struct MacScrollInput: UIViewRepresentable {
     }
 }
 
+/// 音量键在窗口里的位置。胶囊整层都接滚动、盖在音量键上面，所以由胶囊按鼠标位置分流：
+/// 指着音量键 = 调音量，其余地方 = 拉面板。
+@MainActor
+enum MacVolumeKey {
+    static var frame: CGRect = .zero
+    /// 正按着音量键上下拖：胶囊的上滑手势让开
+    static var pressing = false
+    /// 往上 = 大声；每 150pt 走满全程
+    static func volume(from base: Float, dy: CGFloat) -> Float { max(0, min(1, base - Float(dy) / 150)) }
+    static func log(_ s: @autoclosure () -> String) {
+        if ProcessInfo.processInfo.environment["YD_MAC_LOG"] == "1" { NSLog("mac-input %@", s()) }
+    }
+}
+
 extension View {
     /// 给任意视图加「触控板 / 滚轮 = 拖动」输入（只在 Mac 生效）
     func macScroll(idle: TimeInterval = 0.28, begin: @escaping () -> Void = {},
+                   beginAt: @escaping (CGPoint) -> Void = { _ in },
                    change: @escaping (CGSize) -> Void, end: @escaping (CGSize) -> Void) -> some View {
-        overlay(MacScrollInput(idle: idle, onChange: change, onEnd: end, onBegin: begin))
+        overlay(MacScrollInput(idle: idle, onChange: change, onEnd: end, onBegin: begin, onBeginAt: beginAt))
     }
 }
 #endif

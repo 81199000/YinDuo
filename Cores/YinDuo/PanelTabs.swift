@@ -408,8 +408,10 @@ struct MineTab: View {
             SectionHeader(title: "音乐平台")
             VStack(spacing: 0) {
                 platformsHeader
+                #if !targetEnvironment(macCatalyst)
                 Divider().overlay(.white.opacity(0.1)).padding(.leading, 16)
                 LanLoginEntryRow()
+                #endif
                 if listShown {
                 Divider().overlay(.white.opacity(0.1)).padding(.leading, 16)
                 ForEach(Platform.allCases, id: \.self) { p in

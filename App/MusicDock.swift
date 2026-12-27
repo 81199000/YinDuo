@@ -186,10 +186,7 @@ struct MusicDock: View {
                            onRollerLong: { if let s = player.current { songMenu.present(s, fromDock: true) } },
                            stretch: bodyStretch,
                            onScrollStretch: { t in drag = min(0, t.height) },
-                           onScrollStretchEnd: { t in
-                               if t.height < -24 { set(panel: true) }   // Mac 滚一小下就展开（手机要手指走 60pt）
-                               else { withAnimation(.spring(response: 0.4, dampingFraction: 0.86)) { drag = 0 } }
-                           })
+                           onScrollStretchEnd: scrollStretchEnd)
             }
             // 专辑卡自己为封面和上沿留等距内边距；额外的 16pt 只给全展开面板。
             .padding(.top, expanded ? 16 : 0)
@@ -325,6 +322,11 @@ struct MusicDock: View {
             .frame(height: 22)
             .overlay { GlassGrip().tourTarget(.grip) }
             .contentShape(Rectangle())
+            #if targetEnvironment(macCatalyst)
+            // Mac：点一下拉条、或指着它往上滑，都展开
+            .onTapGesture { MacVolumeKey.log("grip tap"); set(panel: true) }
+            .macScroll(change: { t in drag = min(0, t.height) }, end: scrollStretchEnd)
+            #endif
             // 液态玻璃拉条贴在胶囊上方 6pt；触控区完全在胶囊外，不跟收藏 / 评论 / 转发重叠。
             // 跟胶囊身上同一套上滑：要真往上拖够距离才展开，点一下 / 手指一抖都不算
             .offset(y: -22)
@@ -506,23 +508,37 @@ struct MusicDock: View {
     /// 胶囊身上（封面 / 歌名 / 三个互动键）的上滑：起拖门槛 24pt、必须明显往上，
     /// 点按时手指抖几个点不会被当成拖动（拖动一旦成立，按钮那下点按会被取消）
     private var bodyStretch: AnyGesture<Void> {
-        AnyGesture(DragGesture(minimumDistance: 24, coordinateSpace: .global)
+        AnyGesture(DragGesture(minimumDistance: 24, coordinateSpace: .named(OpsTourOverlay.space))
             .onChanged { v in
+                #if targetEnvironment(macCatalyst)
+                guard !MacVolumeKey.pressing else { return }   // 按着音量键拖 = 调音量
+                #endif
                 guard -v.translation.height > abs(v.translation.width) * 1.5 || drag != 0 else { return }
                 drag = min(0, v.translation.height + 24)
             }
             .onEnded { v in
                 guard drag != 0 else { return }
+                #if targetEnvironment(macCatalyst)
+                scrollStretchEnd(CGSize(width: 0, height: v.translation.height + 16))   // 鼠标按住往上拖 40pt 就展开
+                return
+                #else
                 // 手指实际要往上走满 60pt；快甩时再看惯性落点，防止轻点一下的速度被算成甩
                 let projected = restH - v.predictedEndTranslation.height
                 if v.translation.height < -60 && projected > (collapsedH + expandedH) / 2 { set(panel: true) }
                 else { withAnimation(.spring(response: 0.4, dampingFraction: 0.86)) { drag = 0 } }
+                #endif
             }
             .map { _ in () })
     }
 
+    /// Mac 滚一小下就展开（手机要手指走 60pt）
+    private func scrollStretchEnd(_ t: CGSize) {
+        if t.height < -24 { set(panel: true) }
+        else { withAnimation(.spring(response: 0.4, dampingFraction: 0.86)) { drag = 0 } }
+    }
+
     private var stretch: AnyGesture<Void> {
-        AnyGesture(DragGesture(minimumDistance: 6, coordinateSpace: .global)
+        AnyGesture(DragGesture(minimumDistance: 6, coordinateSpace: .named(OpsTourOverlay.space))
             .onChanged { v in
                 guard abs(v.translation.height) > abs(v.translation.width) else { return }
                 drag = v.translation.height
@@ -660,6 +676,8 @@ struct NowCapsule: View {
     var onScrollStretch: (CGSize) -> Void = { _ in }
     var onScrollStretchEnd: (CGSize) -> Void = { _ in }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Mac：这次滚动从音量键上起手时的音量；nil = 不是调音量
+    @State private var scrollVolume: Float?
     @State private var pageOffset: CGFloat = 0
     @State private var settling = false
     @State private var dragOrigin: String?
@@ -681,8 +699,16 @@ struct NowCapsule: View {
             .clipped()
             .simultaneousGesture(stretch ?? AnyGesture(TapGesture().map { _ in () }))
             #if targetEnvironment(macCatalyst)
-            .macScroll(change: { t in if t.height < 0 { onScrollStretch(t) } },
-                       end: { t in onScrollStretchEnd(t) })
+            .macScroll(beginAt: { p in
+                scrollVolume = MacVolumeKey.frame.contains(p) ? player.volume : nil
+                MacVolumeKey.log("scroll at \(p) volumeKey=\(MacVolumeKey.frame) hit=\(scrollVolume != nil)")
+            }, change: { t in
+                if let base = scrollVolume { player.volume = MacVolumeKey.volume(from: base, dy: t.height) }
+                else if t.height < 0 { onScrollStretch(t) }
+            }, end: { t in
+                if scrollVolume != nil { scrollVolume = nil; MacVolumeKey.log("volume=\(player.volume)") }
+                else { onScrollStretchEnd(t) }
+            })
             #endif
             SwipePlayButton(player: player, size: height - pad * 2,
                             width: CapsulePaging.rollerWidth(dockWidth: dockWidth, controlHeight: height - pad * 2, coverWidth: height - pad * 2),
@@ -912,7 +938,7 @@ struct SwipePlayButton: View {
         .frame(width: width, height: size)
         .contentShape(Rectangle())
         .highPriorityGesture(
-            DragGesture(minimumDistance: 0, coordinateSpace: .global)
+            DragGesture(minimumDistance: 0, coordinateSpace: .named(OpsTourOverlay.space))
                 .updating($pressed) { _, down, _ in down = true }
                 .onChanged { v in
                     if longFired { return }
@@ -1069,10 +1095,14 @@ private struct LiquidGlassMod<S: Shape>: ViewModifier {
 /// iPad / 直板机横屏：胶囊太长，拆成左边今天卡片翻页条 + 右边播放胶囊。
 enum WideDock {
     static func isWide(_ size: CGSize) -> Bool {
+        #if targetEnvironment(macCatalyst)
+        return true      // Mac 永远两个胶囊：窗口拉得再高也不当成竖屏手机
+        #else
         if UIDevice.current.userInterfaceIdiom == .pad { return size.width >= 700 }
         guard size.width > size.height else { return false }
         // 直板机横屏；Duo 内屏横屏（内容区约 867 宽）。外屏横屏不到 700 宽，不拆
         return DeviceForm.candybar || size.width >= 800
+        #endif
     }
     /// 右边播放胶囊的宽度：够放黑胶 + 进度 + 滚轮，剩下的都给卡片条。
     static func capsuleW(_ full: CGFloat) -> CGFloat { min(560, max(420, full * 0.5)) }

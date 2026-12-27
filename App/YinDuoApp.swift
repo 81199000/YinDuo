@@ -185,12 +185,13 @@ struct YinDuoRoot: View {
                     // 「我的 → 外观」在面板里左推进入、右滑返回（不再弹系统卡片）；POND_PICKER / POND_SFX_PAGE 也直达这里
                     // 左右半折叠听歌：胶囊只放右屏（听歌页那半）
                     let dockRect = sideListen ? layout.lyrics : CGRect(origin: .zero, size: geo.size)
-                    MusicDock(player: player, area: sideListen ? layout.lyrics.offsetBy(dx: -dockRect.minX, dy: 0) : layout.pond,
-                              size: dockRect.size, appearance: {
+                    let k = DockScale.factor(dockRect.size)   // Mac：胶囊跟着窗口等比缩放
+                    MusicDock(player: player, area: (sideListen ? layout.lyrics.offsetBy(dx: -dockRect.minX, dy: 0) : layout.pond).divided(by: k),
+                              size: CGSize(width: dockRect.width / k, height: dockRect.height / k), appearance: {
                         AnyView(PondPickerForm(controller: controller, lyricFont: $lyricFont, lyricMode: $lyricMode, backing: $backing,
                                                lyricTemplate: $lyricTemplate, embedded: true, player: player))
                     }, onSleep: { withAnimation(.easeInOut(duration: 0.8)) { sleep.enter() } })
-                    .frame(width: dockRect.width, height: dockRect.height)
+                    .dockScaled(k, size: dockRect.size)
                     .offset(x: dockRect.minX)
                     .zIndex(60)   // 菜单胶囊盖在鱼池弹出的专辑架上面
                 }
@@ -218,6 +219,7 @@ struct YinDuoRoot: View {
             CacheLimit.startMonitoring()   // 缓存超上限自动清（设置 → 储存空间）
             #if targetEnvironment(macCatalyst)
             MacWindow.configure()
+            MacMenuBar.start(player)   // 关窗口后台继续放 + 菜单栏播放控制
             #endif
             UIApplication.shared.isIdleTimerDisabled = SleepClock.keepScreenAwake(foreground: true)   // 启动在前台：不息屏
             controller.onEvent = { e in MainActor.assumeIsolated { PondSFX.shared.handle(e) } }

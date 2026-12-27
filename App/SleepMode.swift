@@ -159,6 +159,83 @@ struct SleepClock {
 
 // MARK: - 核心结束
 
+/// 定时关闭（长按播放键的菜单）：跟睡眠模式同一套计时和淡出，只停音乐，不动画面和息屏。
+@MainActor
+@Observable
+final class OffTimer {
+    static let shared = OffTimer()
+    /// .none = 没开
+    private(set) var choice: SleepTimerChoice = .none
+    private(set) var remainingMinutes: Int?
+    var active: Bool { choice != .none }
+
+    @ObservationIgnored private var clock: SleepClock?
+    @ObservationIgnored private var timer: Timer?
+    @ObservationIgnored private var lastTick: Double = 0
+    @ObservationIgnored private weak var player: SongPlayer?
+    /// 自测：YD_TIMER_SPEED=60 时一秒当一分钟走
+    @ObservationIgnored private let speed = Double(ProcessInfo.processInfo.environment["YD_TIMER_SPEED"] ?? "") ?? 1
+
+    private func now() -> Double { CACurrentMediaTime() * speed }
+
+    /// 从现在重新计时；.none = 关掉。
+    func set(_ c: SleepTimerChoice, player: SongPlayer) {
+        stop()
+        guard c != .none else { return }
+        self.player = player
+        choice = c
+        clock = SleepClock(choice: c, now: now())
+        lastTick = now()
+        let t = Timer(timeInterval: 0.25, repeats: true) { _ in
+            MainActor.assumeIsolated { [weak self] in self?.tick() }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+        tick()
+    }
+
+    private func stop() {
+        timer?.invalidate(); timer = nil
+        clock = nil
+        choice = .none
+        remainingMinutes = nil
+        player?.fadeGain = 1
+    }
+
+    /// 进睡眠模式：没走完的定时交给它接着走，不重新算。
+    func handOff() -> SleepClock? {
+        let c = clock
+        stop()
+        return c
+    }
+
+    private func tick() {
+        guard var c = clock else { return }
+        let t = now(), gap = (t - lastTick) / speed
+        lastTick = t
+        let playing = player?.isPlaying ?? false
+        let out = c.tick(now: t, songLeft: playing ? player?.songRemaining : nil)
+        clock = c
+        if out.pauseNow {
+            // 暂停时 App 可能被系统挂起：醒来才发现早过点了，只清掉定时，不掐掉刚点的播放
+            if playing, gap < 5 { player?.pause() }
+            stop()                       // 音量一并恢复：下次点播放不会是哑的
+            return
+        }
+        if let p = player, p.fadeGain != out.gain, playing || out.gain == 1 { p.fadeGain = out.gain }
+        let mins = out.remaining.map { Int(($0 / 60).rounded(.up)) }
+        if remainingMinutes != mins { remainingMinutes = mins }
+    }
+
+    var statusText: String {
+        switch choice {
+        case .none: return "到点自动停止播放"
+        case .endOfSong: return "放完这首就停"
+        default: return "还剩 \(remainingMinutes ?? choice.rawValue) 分钟"
+        }
+    }
+}
+
 /// 睡眠模式：床头看鱼池入睡。不息屏、省电、暗暖光、定时淡出。
 @MainActor
 @Observable
@@ -234,7 +311,9 @@ final class SleepMode {
         controller?.energy = 0
         controller?.sleepTarget = 1
         syncPond()
-        restartClock()
+        let carried = OffTimer.shared.handOff()
+        if let carried { choice = carried.choice }
+        restartClock(carried)
     }
 
     func exit() {
@@ -272,8 +351,8 @@ final class SleepMode {
         touchPanel()
     }
 
-    private func restartClock() {
-        clock = SleepClock(choice: choice, now: CACurrentMediaTime())
+    private func restartClock(_ carried: SleepClock? = nil) {
+        clock = carried ?? SleepClock(choice: choice, now: CACurrentMediaTime())
         phase = .running
         player?.fadeGain = 1
         timer?.invalidate()

@@ -35,7 +35,7 @@ struct FlatShelfPicker: View {
     /// 整块往上抬：专辑下面挂的歌名歌手要落在底栏上沿之上（Duo 内外屏原来被底栏压住）
     private var lift: CGFloat {
         guard mirror else { return 0 }
-        let dockTop = size.height - max(6, LidGeometry.systemCorner - 41) - 82
+        let dockTop = size.height - max(6, LidGeometry.systemCorner - 41) - 82 * DockScale.factor(size)
         let albumBottom = size.height - shownH + albumTopInLid - cropTop + shelfSide
         return max(0, albumBottom + 6 + 52 + 8 - dockTop)
     }

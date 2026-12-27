@@ -280,7 +280,7 @@ struct TodayPager: View {
 
     /// 竖着拖 = 拉高 / 压回（拉条和整张卡都挂这个；横着拖留给翻卡）
     private func openDrag(_ span: CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: 6, coordinateSpace: .global)
+        DragGesture(minimumDistance: 6, coordinateSpace: .named(OpsTourOverlay.space))
             .onChanged { v in
                 guard dragBase != nil || abs(v.translation.height) > abs(v.translation.width) else { return }
                 let base = dragBase ?? openP
@@ -304,6 +304,17 @@ struct TodayPager: View {
             .frame(height: 22)
             .overlay { GlassGrip().opacity(openP > 0.5 ? 0 : 1) }
             .contentShape(Rectangle())
+            #if targetEnvironment(macCatalyst)
+            // Mac：点一下拉条、或指着它往上滑，都拉开（开着时反过来收回）
+            .onTapGesture { setOpen(openP < 0.5) }
+            .macScroll(begin: { dragBase = openP }, change: { t in
+                openP = max(0, min(1, (dragBase ?? openP) - t.height / span))
+            }, end: { t in
+                let base = dragBase ?? openP
+                dragBase = nil
+                setOpen(abs(t.height) > 24 ? t.height < 0 : base > 0.5)
+            })
+            #endif
             // 跟右边胶囊一致：液态玻璃拉条贴在胶囊上方
             .offset(y: -20)
             .gesture(openDrag(span))

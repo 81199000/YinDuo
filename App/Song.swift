@@ -242,6 +242,8 @@ final class SongPlayer: NSObject, ObservableObject {
             self.reloadCurrentQuality()
         }
         engine.applyUserEQ(eqGains)
+        engine.userVolume = volume
+        if volume > 0.001 { volumeBeforeMute = volume }
         updateRoute()
         NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.updateRoute() }
@@ -249,11 +251,7 @@ final class SongPlayer: NSObject, ObservableObject {
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, policy: .longFormAudio)
         try? AVAudioSession.sharedInstance().setActive(true)
         // 后台 / 锁屏：来电、闹钟、Siri 打断后自动接着放；拔耳机暂停（跟系统音乐一致）。
-        NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] n in
-            let type = (n.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt).flatMap(AVAudioSession.InterruptionType.init)
-            let opts = (n.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt).map(AVAudioSession.InterruptionOptions.init) ?? []
-            Task { @MainActor in self?.interrupted(type, resume: opts.contains(.shouldResume)) }
-        }
+        observeInterruptions()
         NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] n in
             let reason = (n.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt).flatMap(AVAudioSession.RouteChangeReason.init)
             if reason == .oldDeviceUnavailable { Task { @MainActor in self?.pause() } }
@@ -266,23 +264,75 @@ final class SongPlayer: NSObject, ObservableObject {
         startCrossfadeWatch()
     }
 
+    /// 打断前在放，打断结束后可以接着放
     private var resumeAfterInterruption = false
-    private func interrupted(_ type: AVAudioSession.InterruptionType?, resume: Bool) {
-        switch type {
-        case .began:
-            resumeAfterInterruption = isPlaying
-            isPlaying = false
-            NowPlaying.update(self)
-        case .ended:
-            if resume && resumeAfterInterruption { play() }
-            resumeAfterInterruption = false
-        default: break
+    private var interruptedAt = Date.distantPast
+    /// 语音输入这类短打断，系统常常不建议恢复；这么久以内结束的照样接着放
+    private static let shortInterruption: TimeInterval = 60
+
+    /// iOS 27 起旧的打断通知已弃用（对方不发结束信号就一直等不到），改用停用 / 恢复建议两个通知。
+    private func observeInterruptions() {
+        let center = NotificationCenter.default
+        if #available(iOS 27.0, *) {
+            center.addObserver(forName: AVAudioSession.didBecomeInactiveNotification, object: nil, queue: .main) { [weak self] n in
+                let context = n.userInfo?[AVAudioSession.deactivationContextKey] as? AVAudioSession.DeactivationContext
+                guard context?.source == .system else { return }
+                Task { @MainActor in self?.interruptionBegan() }
+            }
+            center.addObserver(forName: AVAudioSession.resumptionRecommendationNotification, object: nil, queue: .main) { [weak self] n in
+                let context = n.userInfo?[AVAudioSession.resumptionContextKey] as? AVAudioSession.ResumptionContext
+                let resume = context?.recommendation == .shouldResume
+                Task { @MainActor in self?.interruptionEnded(resume: resume) }
+            }
+        } else {
+            center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] n in
+                let type = (n.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt).flatMap(AVAudioSession.InterruptionType.init)
+                let opts = (n.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt).map(AVAudioSession.InterruptionOptions.init) ?? []
+                Task { @MainActor in
+                    switch type {
+                    case .began: self?.interruptionBegan()
+                    case .ended: self?.interruptionEnded(resume: opts.contains(.shouldResume))
+                    default: break
+                    }
+                }
+            }
         }
     }
 
-    private func engineReconfigured() {
-        guard isPlaying else { return }
+    private func interruptionBegan() {
+        PlayTrace.note("被打断 在放=\(isPlaying)")
+        guard isPlaying else { return }   // 连着来两次打断时，保留第一次记下的「在放」
+        if !isExternal { player?.pause() }   // 播放器也记成暂停，不然打断后第一下点播放会被当成暂停
+        isPlaying = false
+        resumeAfterInterruption = true
+        interruptedAt = Date()
+        NowPlaying.update(self)
+    }
+
+    private func interruptionEnded(resume: Bool) {
+        let seconds = Date().timeIntervalSince(interruptedAt)
+        let othersPlaying = AVAudioSession.sharedInstance().isOtherAudioPlaying
+        PlayTrace.note("打断结束 系统建议恢复=\(resume) 打断前在放=\(resumeAfterInterruption) 时长=\(Int(seconds)) 别家在放=\(othersPlaying)")
+        guard resumeAfterInterruption else { return }
+        resumeAfterInterruption = false
+        guard resume || (seconds <= Self.shortInterruption && !othersPlaying) else { return }
         play()
+        PlayTrace.note("打断后续播 在放=\(isPlaying)")
+    }
+
+    private func engineReconfigured() {
+        guard !isExternal else { return }
+        player?.recover()
+    }
+
+    /// 播放键以播放器的真实状态为准：引擎停了先试着接回来，接不回来就显示暂停。
+    /// 取下一首的过程中（loadingText 有值）不改，装上后要靠它决定接不接着放。
+    private func syncPlaying() {
+        guard !isExternal, isPlaying else { return }
+        player?.watch()
+        guard loadingText == nil, !(player?.isPlaying ?? false) else { return }
+        isPlaying = false
+        NowPlaying.update(self)
     }
 
     /// 进 App 自动放融合推荐（已登录才放；没登录等扫码完成再放）。
@@ -295,6 +345,19 @@ final class SongPlayer: NSObject, ObservableObject {
     private var holdUntil: Date?
 
     func startFusionIfIdle() {
+        // 自测：YD_IDLE_PLAY=1 不自动起播，6 秒后替人点一下播放；=agg 时当作没登汽水
+        if let mode = ProcessInfo.processInfo.environment["YD_IDLE_PLAY"] {
+            guard !idleTested else { return }
+            idleTested = true
+            Task {
+                try? await Task.sleep(for: .seconds(6))
+                NSLog("idle-play 点播放前 队列=%d", queue.count)
+                toggle()
+                for _ in 0..<15 where !isPlaying { try? await Task.sleep(for: .seconds(1)) }
+                NSLog("idle-play mode=%@ 队列=%d 来源=%@ 在放=%d 报错=%@", mode, queue.count, sourceName, isPlaying ? 1 : 0, errorText ?? "无")
+            }
+            return
+        }
         if !hasQueue, !UserDefaults.standard.bool(forKey: Self.autoPlayOnLaunchKey, default: true) { holdUntil = Date().addingTimeInterval(30) }
         if !hasQueue {
             if let pick = core.warmStartPick() {
@@ -906,7 +969,63 @@ final class SongPlayer: NSObject, ObservableObject {
     }
 
     private var feedStarting = false
-    private func extendFeed() async {
+    /// 翻专辑架时离队尾不到这么多张就先续一批
+    static let browseLead = 12
+    private var browseAltTurn = 0
+    private var fillerTurn = 0
+    private var fillerGen = -1
+    private var browseExtending = false
+
+    /// 专辑架翻到第 i 张：快到头就先把推荐流后面的拉进来，不等播到最后几首。
+    /// 拉不到不弹错（没影响正在放的歌），下次再翻会重试。
+    func browseAhead(from i: Int) {
+        guard feed != nil, !browseExtending, queue.count - 1 - i < Self.browseLead else { return }
+        browseExtending = true
+        Task {
+            defer { browseExtending = false }
+            // 一批可能全是重复的：最多连拉 6 次，够看就停
+            for _ in 0..<6 {
+                while feedLoading { try? await Task.sleep(for: .milliseconds(100)) }   // 别处正在拉：等它落地
+                let at = FoldFlowMode.shared.browsing ? FoldFlowMode.shared.cursor : i
+                guard feed != nil, queue.count - 1 - at < Self.browseLead else { return }
+                let before = queue.count, gen = feedGen
+                await extendFeed(quiet: true)
+                // 这条流给不出新歌了（到头 / 全是重复）：先垫各家推荐，垫完再换个场景接着拉
+                if queue.count == before, gen == feedGen, let scene = feedScene {
+                    if fillerGen != gen { fillerGen = gen; fillerTurn = 0 }
+                    var padded = false
+                    while !padded, let filler = await core.feedFiller(scene, turn: fillerTurn) {
+                        guard gen == feedGen, feed != nil else { return }
+                        fillerTurn += 1
+                        var have = Set(queue.map(Self.shelfKey))
+                        let add = Array(filler.filter { have.insert(Self.shelfKey($0)).inserted }.prefix(Self.browseLead))
+                        guard !add.isEmpty else { continue }
+                        shelfLog("第 \(fillerTurn) 批垫 \(add.count) 首")
+                        queue += add
+                        padded = true
+                    }
+                    guard gen == feedGen, feed != nil else { return }
+                    if padded { continue }
+                    let alts = await core.feedAlternates(scene)
+                    guard gen == feedGen, feed != nil, !alts.isEmpty else { return }
+                    let pick = alts[browseAltTurn % alts.count]
+                    browseAltTurn += 1
+                    shelfLog("换场景 \(pick.title)")
+                    if let c = core.startFeed(pick) { feed = c }
+                }
+            }
+        }
+    }
+
+    /// 跨平台认同一首歌：歌名 + 歌手
+    private static func shelfKey(_ s: CoreSong) -> String { "\(s.title)|\(s.artist)".lowercased() }
+
+    /// YD_SHELF_WALK=1 时才打：续歌每一批的结果
+    private func shelfLog(_ s: String) {
+        if ProcessInfo.processInfo.environment["YD_SHELF_WALK"] == "1" { NSLog("shelf-feed %@", s) }
+    }
+
+    private func extendFeed(quiet: Bool = false) async {
         guard let cursor = feed, cursor.hasMore, core.canFeed else { return }
         // 换了推荐流（切听歌模式）后，旧流还在路上的那批作废，新流不用等它。
         if feedLoading, feedLoadingGen == feedGen { return }
@@ -919,18 +1038,22 @@ final class SongPlayer: NSObject, ObservableObject {
             guard gen == feedGen else { return }
             feed = next
             let fresh = Set(WarmRules.appendDistinct(queue.map(\.id), songs.map(\.id)))
+            shelfLog("拿到 \(songs.count) 首，新的 \(fresh.count) 首，还有 \(next.hasMore)")
             let add = songs.filter { fresh.contains($0.id) }   // 追加模式下队列里已有缓存歌，不重复
             guard !add.isEmpty else { fillWarmBackup(); return }   // 推荐给了空批：别让队列停在只有一首缓存上
+            // 正在翻专辑架：插在光标后面，免得中间那张忽然换成别的
+            let shelfFloor = FoldFlowMode.shared.browsing ? min(queue.count - 1, max(index, FoldFlowMode.shared.cursor)) : index
             // 冷启动时前面可能已经补了兜底缓存歌：推荐要插在它们前面，兜底不能挡住推荐。
-            if let at = WarmRules.feedInsertIndex(queue.map(\.id), current: index, backup: warmBackupIDs) {
+            if let at = WarmRules.feedInsertIndex(queue.map(\.id), current: shelfFloor, backup: warmBackupIDs) {
                 queue.insert(contentsOf: add, at: at)
             } else {
                 queue += add
             }
         } catch {
             guard gen == feedGen else { return }
+            shelfLog("报错 \(error)")
             // 秒开这一轮拉不到推荐：把剩下的缓存歌补上；正常播放时仍然报错给用户。
-            if feedQuiet { fillWarmBackup() } else { errorText = "推荐拉取失败：\(error.localizedDescription)" }
+            if feedQuiet { fillWarmBackup() } else if !quiet { errorText = "推荐拉取失败：\(error.localizedDescription)" }
         }
     }
 
@@ -983,6 +1106,7 @@ final class SongPlayer: NSObject, ObservableObject {
         warmTick()
         NowPlaying.carLyricTick(self)
         if isExternal { externalTick(); return }
+        syncPlaying()
         guard isPlaying, !naturalPending, let player, hasQueue, isCurrentTrackLoaded, playMode != .repeatOne,
               index + 1 < queue.count else { return }
         let next = queue[index + 1]
@@ -1077,9 +1201,46 @@ final class SongPlayer: NSObject, ObservableObject {
         set { engine.fadeGain = newValue }
     }
 
+    /// 播放音量（0…1，记住上次的值）。Mac 胶囊下载键右边的音量键调它；手机用系统音量键，界面上不出现。
+    @Published var volume: Float = (UserDefaults.standard.object(forKey: SongPlayer.volumeKey) as? Float) ?? 1 {
+        didSet {
+            let v = max(0, min(1, volume))
+            if v != volume { volume = v }   // didSet 里赋值不会再触发 didSet，下面照常存
+            if v > 0.001 { volumeBeforeMute = v }
+            UserDefaults.standard.set(v, forKey: SongPlayer.volumeKey)
+            engine.userVolume = v
+        }
+    }
+    static let volumeKey = "ydVolume"
+    /// 静音前的音量（点静音再点一次回到它）
+    private var volumeBeforeMute: Float = 1
+    func toggleMute() { volume = volume > 0.001 ? 0 : max(volumeBeforeMute, 0.1) }
+
+    /// 队列空着点播放 = 放融合推荐：登了汽水走默认推荐流，只登了别家就放各家日推 + 新歌热播。
+    private var idleStarting = false
+    private var idleTested = false
+    private func playFusionFromIdle() {
+        guard !idleStarting, !feedStarting else { return }
+        holdUntil = nil      // 用户自己点的播放，不受「启动时自动播放」关着的影响
+        if core.canFeed, ProcessInfo.processInfo.environment["YD_IDLE_PLAY"] != "agg", let scene = core.defaultScene { playFeed(scene); return }
+        idleStarting = true
+        loadingText = "正在拉取「融合推荐」…"
+        errorText = nil
+        let gen = feedGen
+        Task {
+            let songs = await core.idleSongs()
+            idleStarting = false
+            guard gen == feedGen, !hasQueue else { return }   // 等的时候已经放了别的：不抢播
+            loadingText = nil
+            if songs.isEmpty { notice(core.idleEmptyNote) } else { playList(songs, start: 0, name: "融合推荐") }
+        }
+    }
+
     func toggle() {
+        if !hasQueue, !isExternal, CoreSlots.capabilities.contains(.aggregateToday) { playFusionFromIdle(); return }
         if isExternal { isPlaying ? pause() : play(); return }
         guard let player else { return }
+        resumeAfterInterruption = false
         if player.isPlaying { player.pause() } else { player.play() }
         isPlaying = player.isPlaying
         NowPlaying.update(self)
@@ -1090,6 +1251,7 @@ final class SongPlayer: NSObject, ObservableObject {
         player?.play(); isPlaying = player?.isPlaying ?? false; NowPlaying.update(self)
     }
     func pause() {
+        resumeAfterInterruption = false   // 打断期间自己点了暂停，就不再自动接着放
         if isExternal { userToggleAt = Date(); core.external?.pause(); isPlaying = false; NowPlaying.update(self); return }
         player?.pause(); isPlaying = false; NowPlaying.update(self)
     }
@@ -1166,10 +1328,13 @@ enum NowPlaying {
     private static var art: MPMediaItemArtwork?
 
     private static var carOn = false
+    /// CarPlay 连着时强制走车载歌词（系统「正在播放」页不给歌词区，只能借歌名那行一句句换）
+    static var carPlayLyrics = false
+    private static var lyricsOn: Bool { carPlayLyrics || UserDefaults.standard.bool(forKey: carLyricsKey) }
 
     /// 每 0.1 秒看一眼：换句了就刷新；开关刚拨过（设置页不一定拿得到播放器）也在这里补一次刷新。
     static func carLyricTick(_ p: SongPlayer) {
-        let on = UserDefaults.standard.bool(forKey: carLyricsKey)
+        let on = lyricsOn
         if on != carOn { carOn = on; update(p); return }
         guard on, p.isPlaying else { return }
         if currentLine(p) != carLine { update(p) }
@@ -1183,7 +1348,7 @@ enum NowPlaying {
     static func update(_ p: SongPlayer) {
         var title = p.title, artist = p.artist
         carLine = nil
-        if UserDefaults.standard.bool(forKey: carLyricsKey), !p.lines.isEmpty {
+        if lyricsOn, !p.lines.isEmpty {
             let i = currentLine(p)
             carLine = i
             if let i {
