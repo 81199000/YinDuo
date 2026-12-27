@@ -1,11 +1,17 @@
 #if targetEnvironment(macCatalyst)
 import AppIntents
 import Foundation
+import Security
 
 /// Mac 桌面小组件（MacWidget/）和 App 共用：正在播放状态 + 小组件按钮。
 /// 状态由 App 写进 App Group 共享目录（state.json + cover.jpg），小组件只读；按钮是 AudioPlaybackIntent，系统在 App 进程里执行。
 enum YDWidgetShared {
-    static let group = "FHMNKZL248.me.rrmm.yinduo"   // = $(TeamIdentifierPrefix)me.rrmm.yinduo（Mac 式 App Group，免在开发者后台注册）
+    /// $(TeamIdentifierPrefix)me.rrmm.yinduo（Mac 式 App Group，免在开发者后台注册）。前缀跟签名走，从自身权限里读；没签名时为 nil
+    static let group: String? = {
+        guard let task = SecTaskCreateFromSelf(nil),
+              let v = SecTaskCopyValueForEntitlement(task, "com.apple.security.application-groups" as CFString, nil) as? [String] else { return nil }
+        return v.first { $0.hasSuffix(".me.rrmm.yinduo") }
+    }()
     static let kind = "YinDuoNowPlaying"
 
     struct State: Codable, Equatable {
@@ -19,7 +25,7 @@ enum YDWidgetShared {
         var hasCover: Bool
     }
 
-    static var dir: URL? { FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) }
+    static var dir: URL? { group.flatMap { FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: $0) } }
     static var stateURL: URL? { dir?.appendingPathComponent("widget-state.json") }
     static var coverURL: URL? { dir?.appendingPathComponent("widget-cover.jpg") }
 
