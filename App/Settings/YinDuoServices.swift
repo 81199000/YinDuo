@@ -45,7 +45,7 @@ enum YinDuoRemote {
 enum YinDuoAbout {
     static var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0" }
     /// 显示名：音多 / 池音（各 target 的 Info.plist）。
-    static var appName: String { Bundle.main.infoDictionary?["CFBundleDisplayName"] as? String ?? "音多" }
+    static var appName: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "音多" }
     static var build: String { Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "0" }
 
     /// 开源仓库（关于页「源码」）和官网。

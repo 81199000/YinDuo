@@ -55,7 +55,7 @@ targets:
         SWIFT_VERSION: "5.0"
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
-        INFOPLIST_KEY_CFBundleDisplayName: 音多
+        INFOPLIST_KEY_CFBundleDisplayName: YinDuo   # 必须是英文：AltStore / SideStore 拿它向苹果注册 App ID，中文会被拒；桌面上的「音多」写在 InfoPlist.strings
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_KEY_UIStatusBarHidden: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
@@ -133,7 +133,7 @@ targets:
         CODE_SIGN_STYLE: Automatic
         SWIFT_VERSION: "5.0"
         GENERATE_INFOPLIST_FILE: YES
-        INFOPLIST_KEY_CFBundleDisplayName: 音多
+        INFOPLIST_KEY_CFBundleDisplayName: YinDuoLive   # 必须是英文：AltStore / SideStore 拿它向苹果注册 App ID，中文会被拒；桌面上的「音多」写在 InfoPlist.strings
         SKIP_INSTALL: YES
     info:
       path: LiveActivity/Info.plist

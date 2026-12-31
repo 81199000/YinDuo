@@ -149,22 +149,23 @@ struct CapsuleActions: View {
 
     private func item(_ icon: String, tint: Color, n: Int?) -> some View {
         // 固定格子、固定字号，不随屏宽伸缩：有数字的（收藏 / 评论）占 slotW，下载只占图标宽
-        let numFont = Font.system(size: 12, weight: .semibold).monospacedDigit()
+        let numFont = Font.system(size: 11, weight: .semibold).monospacedDigit()
         let num = n.map(CapsuleActions.cap) ?? ""
         let counted = icon != "arrow.down.circle" && !icon.hasPrefix("arrow.down")
+        // 有数字的格子占固定 slotW（数字在格内收缩、不外溢到邻格）；无数字或下载键只占图标宽
+        let cellW = counted && !num.isEmpty ? CapsuleActions.slotW : CapsuleActions.iconW
         return HStack(spacing: 3) {
-            Image(systemName: icon).font(.system(size: 20, weight: .semibold)).foregroundStyle(tint)
+            Image(systemName: icon).font(.system(size: 18, weight: .semibold)).foregroundStyle(tint)
                 .contentTransition(.symbolEffect(.replace))
                 .frame(width: CapsuleActions.iconW)
             if !num.isEmpty {
                 Text(num).font(numFont).foregroundStyle(.white.opacity(0.7))
-                    .lineLimit(1).fixedSize()
+                    .lineLimit(1).minimumScaleFactor(0.6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .fixedSize(horizontal: true, vertical: false)   // 格子只占实际内容宽，间隙才真的相等
-        // 有数字的格子最宽 slotW、窄屏按实际内容收缩；下载键始终保住整个图标宽，不被行右缘裁掉
-        .frame(minWidth: counted ? 0 : CapsuleActions.iconW, maxWidth: counted ? CapsuleActions.slotW : CapsuleActions.iconW,
-               minHeight: DockTrackLayout.lineRow, maxHeight: DockTrackLayout.lineRow, alignment: .leading)
+        .frame(width: cellW, alignment: .leading)
+        .frame(minHeight: DockTrackLayout.lineRow, maxHeight: DockTrackLayout.lineRow, alignment: .leading)
         .layoutPriority(counted ? 0 : 1)
         // 可点范围往上伸满胶囊上沿那段空白（拉条已挪到胶囊外），往下不动（下面是进度条）
         .padding(.top, 16).padding(.horizontal, 10)   // 左右也各伸 10，图标窄也好点
@@ -184,6 +185,7 @@ struct CommentsPanel: View {
     @State private var items: [YDComment] = []
     @State private var more = false
     @State private var status = "加载中…"
+    @State private var loading = true   // 请求没结束前一律显示加载中，不先露出失败文案
     @State private var counts: [String: Int] = [:]
 
     /// TAB = 已登录的各家（没登录的搜不到同一首，给了也只会报「没有这首」）
@@ -228,7 +230,7 @@ struct CommentsPanel: View {
             .padding(.bottom, 6)
             List {
                 if items.isEmpty {
-                    Text(status).font(.system(size: 14)).foregroundStyle(.white.opacity(0.6))
+                    Text(loading ? "加载中…" : status).font(.system(size: 14)).foregroundStyle(.white.opacity(0.6))
                         .frame(maxWidth: .infinity).padding(.vertical, 30).listRowBackground(Color.clear)
                 }
                 ForEach(items) { c in
@@ -269,17 +271,20 @@ struct CommentsPanel: View {
 
     private func load(reset: Bool) async {
         let p = tab
-        if reset { items = []; more = false; status = "加载中…" }
+        if reset { items = []; more = false; status = "加载中…"; loading = true }
         do {
             let page = try await YDAggSource.shared.comments(song, on: p, latest: latest, offset: reset ? 0 : items.count)
-            guard p == tab else { return }
+            guard p == tab, !Task.isCancelled else { return }
             items += page.items
             more = page.more
             counts[p] = page.total
+            loading = false
             if items.isEmpty { status = "还没有评论" }
         } catch {
-            guard p == tab else { return }
+            // 切平台 / 热门最新时旧请求被取消，不能把它的结果（尤其是失败）写到新页面上
+            guard p == tab, !Task.isCancelled, !(error is CancellationError) else { return }
             let why = error.localizedDescription
+            loading = false
             status = why.contains("没有这首") ? "\(PlatformBrand.name(p))没有这首" : "评论加载失败：\(why)"
         }
     }
