@@ -4,7 +4,7 @@
 
 <p align="center">汽水、网易云、QQ、酷狗、波点，一个 App 里搜、听、下载，歌词落进一池会游的鱼。<br>原生 SwiftUI + Metal，开源免费，非官方。</p>
 
-<p align="center"><a href="https://oneduo.app/mac"><b>下载 Mac 版</b></a> · <a href="#下载安装"><b>装到 iPhone</b></a> · <a href="https://github.com/81199000/YinDuo-Android"><b>安卓版</b></a></p>
+<p align="center"><a href="https://oneduo.app/mac"><b>下载 Mac 版</b></a> · <a href="#下载安装"><b>装到 iPhone</b></a> · <a href="https://github.com/81199000/YinDuo-Android"><b>安卓版</b></a> · <a href="https://github.com/81199000/YinDuo-Windows"><b>Windows 版</b></a></p>
 
 <p align="center"><a href="https://github.com/81199000/YinDuo/releases"><img src="https://img.shields.io/github/v/release/81199000/YinDuo?label=%E7%89%88%E6%9C%AC" alt="最新版本"></a> <a href="LICENSE"><img src="https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF-AGPL--3.0-blue" alt="许可 AGPL-3.0"></a></p>
 
@@ -86,6 +86,8 @@ Mac 版和 iPhone 版同一套界面，另外带菜单栏播放控制和桌面�
 
 **安卓**：见 [音多安卓版](https://github.com/81199000/YinDuo-Android)，目前需要自己构建。
 
+**Windows**：见 [音多 Windows 版](https://github.com/81199000/YinDuo-Windows)，WinUI 3 原生窗口，构建方式见它的 README。
+
 ## 同系列项目
 
 | 项目 | 说明 | 平台 |
@@ -98,6 +100,7 @@ Mac 版和 iPhone 版同一套界面，另外带菜单栏播放控制和桌面�
 | [果多 TV](https://github.com/81199000/GuoDuo-TV) | 用遥控器看红果短剧 | 安卓电视 / 盒子 / 投影仪 |
 | **音多**（本项目） | 多平台音乐聚合播放器 | iPhone / Mac |
 | [音多安卓版](https://github.com/81199000/YinDuo-Android) | 多平台音乐聚合播放器，目前需要自己构建 | 安卓手机 / 折叠屏 |
+| [音多 Windows 版](https://github.com/81199000/YinDuo-Windows) | 多平台音乐聚合播放器，Windows 原生 | Windows 10 / 11（64 位） |
 
 所有安装包都在官网 **[oneduo.app](https://oneduo.app)**，这是长期固定入口。觉得好用，欢迎点个 Star。
 

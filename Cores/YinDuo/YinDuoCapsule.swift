@@ -122,10 +122,25 @@ struct CapsuleActions: View {
                 item("text.bubble", tint: .white, n: info?.commentCount)
             }
             .buttonStyle(.plain).accessibilityLabel("评论")
+            #if targetEnvironment(macCatalyst)
+            // Mac：第三个键换成「更多」——弹抖多的气泡（下载挪进九格里），手机还是下载
+            Button {
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.55)) { SongMenuCenter.shared.moreOpen.toggle() }
+            } label: {
+                item("ellipsis", tint: .white, n: nil)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("更多")
+            .background(GeometryReader { g in
+                Color.clear.preference(key: CapsuleMoreAnchor.self, value: g.frame(in: .named("dockRoot")).midX)
+            })
+            .tourTarget(.download)
+            #else
             if let song = player.current {
                 CapsuleDownload(song: song.yd, cell: { a, b, c in item(a, tint: b, n: c) }, player: player)
                     .tourTarget(.download)
             }
+            #endif
             #if targetEnvironment(macCatalyst)
             // Mac 没有机身音量键：下载右边加音量键（点开滑杆，指着它上下滑 / 滚轮 / 按住拖直接调）
             CapsuleVolume(player: player)
@@ -397,5 +412,13 @@ private struct CapsuleVolumePanel: View {
         .padding(.horizontal, 16).padding(.vertical, 12)
         .presentationCompactAdaptation(.popover)
     }
+}
+#endif
+
+#if targetEnvironment(macCatalyst)
+/// 「更多」按钮在根坐标系里的中点心 x：MusicDock 拿它把气泡对准按钮，而不是对准整个窗口
+struct CapsuleMoreAnchor: PreferenceKey {
+    static var defaultValue: CGFloat? = nil
+    static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) { value = nextValue() ?? value }
 }
 #endif

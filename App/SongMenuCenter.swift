@@ -18,6 +18,8 @@ final class SongMenuCenter: ObservableObject {
     /// 别处（歌词页竖排）要开评论：MusicDock 接走后置回 false。
     @Published var commentsOpen = false
     @Published var queueOpen = ProcessInfo.processInfo.environment["YD_QUEUE"] == "1"
+    /// 胶囊第三个键（⋯）的「更多」气泡开着（Mac）：画在 MusicDock 上，跟着胶囊一起滑。
+    @Published var moreOpen = ProcessInfo.processInfo.environment["YD_MORE"] == "1"
     /// 菜单一打开就进「下载」列表页（胶囊下载键长按）。
     @Published private(set) var downloadPage = false
     private var toastTask: Task<Void, Never>?

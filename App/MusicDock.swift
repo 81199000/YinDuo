@@ -60,6 +60,10 @@ struct MusicDock: View {
     /// 评论页：点胶囊里的评论 → 胶囊直接拉高成面板，面板里推进评论页（顶上平台 TAB）
     @State private var commentsPage = false
     @State private var showFX = ProcessInfo.processInfo.environment["YD_FX"] == "1"
+    /// 「更多」气泡里的「换源」开的来源面板
+    @State private var moreSource = false
+    /// 胶囊 ⋯ 按钮在根坐标系里的中点 x（气泡对准它）
+    @State private var moreX: CGFloat?
     /// 点黑胶：封面沉入水底（默认）/ 弹出专辑卡（旧版）。长按黑胶、点水底封面都能打开专辑卡
     @ObservedObject private var sink = CoverSink.shared
     /// 听歌模式：鱼池停掉，整屏换成半折叠上半屏那套（两边专辑、中间歌词）。点黑胶切换
@@ -157,6 +161,24 @@ struct MusicDock: View {
     /// 展开停稳后同理：只要当前那一档高度。
     private var glassMaxH: CGFloat { drag == 0 ? restH : maxReachH }
 
+    /// 胶囊第三个键的「更多」气泡：贴在胶囊正上方，从按钮底部弹大（跟抖多一个手感）
+    @ViewBuilder private var moreBubble: some View {
+        if songMenu.moreOpen {
+            DockMoreBubble(player: player,
+                           onQueue: { closeMore(); withAnimation(.spring(response: 0.38, dampingFraction: 0.9)) { songMenu.queueOpen = true } },
+                           onFx: { closeMore(); showFX = true },
+                           onSource: { closeMore(); moreSource = true },
+                           onAdd: { closeMore(); if let s = player.current { songMenu.present(s.yd, fromDock: true) } },
+                           onDownload: { closeMore(); if let s = player.current { songMenu.download(s.yd, player: player) } },
+                           onClose: { closeMore() })
+                .transition(.scale(scale: 0.28, anchor: .bottom).combined(with: .opacity))
+        }
+    }
+
+    private func closeMore() {
+        withAnimation(.easeIn(duration: 0.16)) { songMenu.moreOpen = false }
+    }
+
     var body: some View {
         let shape = DockShape(radius: cornerR)
         ZStack(alignment: .bottom) {
@@ -209,7 +231,7 @@ struct MusicDock: View {
             }
             .gripZone("dock")
             .padding(.bottom, inset + liftUp)
-            .overlay(alignment: .topTrailing) { sleepMoon }
+            .overlay(alignment: .topTrailing) { sleepMoon.sheet(isPresented: $moreSource) { AggSourceSheet(player: player) } }
             .frame(maxWidth: .infinity, alignment: split ? .trailing : .center)
             .padding(.trailing, split ? inset : 0)
             .animation(.spring(response: 0.45, dampingFraction: 0.86), value: open)
@@ -228,10 +250,24 @@ struct MusicDock: View {
                     .padding(.bottom, inset + liftUp)
                     .transition(.opacity)
             }
+            // 胶囊第三个键的「更多」气泡：压在胶囊上方、画在整屏层（跟右胶囊一个缩放层，才不被玻璃裁掉）
+            if songMenu.moreOpen {
+                Color.black.opacity(0.2).ignoresSafeArea().onTapGesture { closeMore() }
+                GeometryReader { g in
+                    moreBubble
+                        .padding(.bottom, inset + liftUp + collapsedH + 12)
+                        .frame(width: g.size.width, height: g.size.height, alignment: .bottom)
+                        .offset(x: (moreX ?? g.size.width / 2) - g.size.width / 2)
+                }
+            }
             CoreSlots.songMenuOverlay(player: player, width: size.width - inset * 2, bottom: inset + liftUp + collapsedH + 10)
             OpsTourOverlay()
         }
         .coordinateSpace(name: OpsTourOverlay.space)
+        .coordinateSpace(name: "dockRoot")
+        #if targetEnvironment(macCatalyst)
+        .onPreferenceChange(CapsuleMoreAnchor.self) { moreX = $0 }
+        #endif
         .onAppear { GripReveal.shared.install() }
         // 诊断：外屏展开高度/顶部安全区（核对「不盖摄像头」用）
         .onChange(of: expanded) { _, e in if e { logExpanded() } }
@@ -830,16 +866,6 @@ struct NowCapsule: View {
     }
 
     /// 进度条下面：已播 / 总长（取源中 / 出错时显示状态）。
-    /// 进度条下面那行的歌单名：去掉「 · 手表」这类后缀；「上次听的」「待播清单」这类系统名不显示，回退专辑名
-    private var listLabel: String? {
-        var n = player.sourceName.replacingOccurrences(of: " · 手表", with: "").trimmingCharacters(in: .whitespaces)
-        if n.hasPrefix("音多·") { n.removeFirst(3) }
-        let system: Set<String> = ["", "上次听的", "待播清单", "搜索", "单曲"]
-        if !system.contains(n) { return n }
-        let album = player.current?.album ?? ""
-        return album.isEmpty ? nil : album
-    }
-
     @ViewBuilder private var subtitle: some View {
         if let status = player.loadingText ?? player.errorText ?? player.noticeText {
             Text(status)
@@ -852,10 +878,6 @@ struct NowCapsule: View {
                 qualityChip
                 sourceChip
                 CoreSlots.listeningModeChip(player: player)
-                // 当前在放哪个歌单（没在歌单里放时回退专辑名）：角标后面接着显示，放不下就被裁
-                if let name = listLabel {
-                    Text(name).font(.system(size: 11)).foregroundStyle(.white.opacity(0.55)).lineLimit(1)
-                }
             }
             // minWidth 0：里面的角标再宽也只报胶囊给的宽度，不往外撑（不写 min 时会报子视图实际宽度）
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
@@ -889,9 +911,9 @@ struct NowCapsule: View {
     @ViewBuilder private var sourceChip: some View {
         if let song = player.current, !player.qualityLabel.isEmpty, player.qualityLabel != "Apple Music" {
             let p = player.borrowKey ?? CoreSlots.playingPlatform(of: song)
-            let short = { (x: String) in CoreSlots.platformName(x).replacingOccurrences(of: "音乐", with: "") }
-            // 本地 / 缓存：再带上这首原本是哪家的
-            let text = player.borrowFlash ?? (p == "cache" ? "缓存 · " + short(song.provider) : p == "local" ? "本地 · " + short(song.provider) : short(p))
+            let full = { (x: String) in CoreSlots.platformName(x) }
+            // 本地 / 缓存：再带上这首原本是哪家的（平台写全名，跟各家 App 一致）
+            let text = player.borrowFlash ?? (p == "cache" ? "缓存 · " + full(song.provider) : p == "local" ? "本地 · " + full(song.provider) : full(p))
             // 放不下就在角标里滚动，不撑胶囊
             ChipMarquee(text: text)
                 .font(.system(size: 9.5, weight: .bold))
